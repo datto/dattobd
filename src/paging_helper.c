@@ -22,11 +22,12 @@
  * kernels we keep write_cr0().
  *
  */
-static inline void wp_cr0(unsigned long cr0) {
+static inline void wp_cr0(unsigned long cr0)
+{
 #ifdef USE_BDOPS_SUBMIT_BIO
-        __asm__ __volatile__ ("mov %0, %%cr0": "+r" (cr0));
+	__asm__ __volatile__("mov %0, %%cr0" : "+r"(cr0));
 #else
-        write_cr0(cr0);
+	write_cr0(cr0);
 #endif
 }
 
@@ -37,9 +38,10 @@ static inline void wp_cr0(unsigned long cr0) {
  * @cr0: Output resulting from reading the CR0 register before making any
  *       modifications.
  */
-void disable_page_protection(unsigned long* cr0) {
-        *cr0 = read_cr0();
-        wp_cr0(*cr0 & ~X86_CR0_WP);
+void disable_page_protection(unsigned long *cr0)
+{
+	*cr0 = read_cr0();
+	wp_cr0(*cr0 & ~X86_CR0_WP);
 }
 
 /**
@@ -51,5 +53,5 @@ void disable_page_protection(unsigned long* cr0) {
  */
 void reenable_page_protection(unsigned long *cr0)
 {
-        write_cr0(*cr0);
+	write_cr0(*cr0);
 }

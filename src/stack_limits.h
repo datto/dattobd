@@ -20,12 +20,12 @@
 // blk_set_stacking_limits(queue_limits) -- from 3.3
 // blk_set_default_limits(queue_limits) -- from 2.6.31 to 6.1
 
-
 #if defined(HAVE_QUEUE_LIMITS_STACK_BDEV)
 
 // queue_limits_stack_bdev is our top priority, if it is available -- we use it
 
-#define dattobd_bdev_stack_limits(rq, bd, sec) queue_limits_stack_bdev(&(rq)->limits, bdev, sec, DATTO_TAG)
+#define dattobd_bdev_stack_limits(rq, bd, sec) \
+	queue_limits_stack_bdev(&(rq)->limits, bdev, sec, DATTO_TAG)
 
 #else
 
@@ -33,15 +33,18 @@
 
 #if !defined(HAVE_BDEV_STACK_LIMITS)
 
-static int bdev_stack_limits(struct queue_limits *t, struct block_device *bdev, sector_t start){
-    struct request_queue *bq = bdev_get_queue(bdev);
-    start += get_start_sect(bdev);
-    return blk_stack_limits(t, &bq->limits, start << 9);
+static int bdev_stack_limits(struct queue_limits *t, struct block_device *bdev,
+			     sector_t start)
+{
+	struct request_queue *bq = bdev_get_queue(bdev);
+	start += get_start_sect(bdev);
+	return blk_stack_limits(t, &bq->limits, start << 9);
 }
 
 #endif
 
-#define dattobd_bdev_stack_limits(rq, bd, sec) bdev_stack_limits(&(rq)->limits, bdev, sec)
+#define dattobd_bdev_stack_limits(rq, bd, sec) \
+	bdev_stack_limits(&(rq)->limits, bdev, sec)
 
 #endif
 
