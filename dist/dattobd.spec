@@ -136,7 +136,7 @@
 
 
 Name:            dattobd
-Version:         0.12.2
+Version:         0.12.4
 Release:         1%{?dist}
 Summary:         Kernel module and utilities for enabling low-level live backups
 Vendor:          Datto, Inc.
@@ -690,7 +690,7 @@ rm %{_systemd_services}/umount-rootfs.service
 - Implement submit_bio-based IO tracking
 - Fix CentOS7 building
 
-* Tue May 19 2023 Lukasz Fulek <lukasz.fulek@datto.com> - 0.11.3
+* Fri May 19 2023 Lukasz Fulek <lukasz.fulek@datto.com> - 0.11.3
 - Fix memory leak on Ubuntu 20.04
 
 * Tue Feb 7 2023 Dakota Williams <drwilliams@datto.com> - 0.11.2

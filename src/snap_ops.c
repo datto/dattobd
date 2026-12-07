@@ -23,18 +23,18 @@
  */
 static int __tracer_add_ref(struct snap_device *dev, int ref_cnt)
 {
-        int ret = 0;
+	int ret = 0;
 
-        if (!dev) {
-                ret = -EFAULT;
-                LOG_ERROR(ret, "requested snapshot device does not exist");
-                goto error;
-        }
+	if (!dev) {
+		ret = -EFAULT;
+		LOG_ERROR(ret, "requested snapshot device does not exist");
+		goto error;
+	}
 
-        atomic_add(ref_cnt, &dev->sd_refs);
+	atomic_add(ref_cnt, &dev->sd_refs);
 
 error:
-        return ret;
+	return ret;
 }
 
 #define __tracer_open(dev) __tracer_add_ref(dev, 1)
@@ -45,85 +45,87 @@ error:
 
 static int snap_open(struct inode *inode, struct file *filp)
 {
-        return __tracer_open(inode->i_bdev->bd_disk->private_data);
+	return __tracer_open(inode->i_bdev->bd_disk->private_data);
 }
 
 static int snap_release(struct inode *inode, struct file *filp)
 {
-        return __tracer_close(inode->i_bdev->bd_disk->private_data);
+	return __tracer_close(inode->i_bdev->bd_disk->private_data);
 }
 #elif defined HAVE_BDOPS_OPEN_INT
 //#elif LINUX_VERSION_CODE < KERNEL_VERSION(3,10,0)
 
 static int snap_open(struct block_device *bdev, fmode_t mode)
 {
-        return __tracer_open(bdev->bd_disk->private_data);
+	return __tracer_open(bdev->bd_disk->private_data);
 }
 
 static int snap_release(struct gendisk *gd, fmode_t mode)
 {
-        return __tracer_close(gd->private_data);
+	return __tracer_close(gd->private_data);
 }
 #elif defined HAVE_BDOPS_OPEN_WITH_BLK_MODE
 static int snap_open(struct gendisk *gd, blk_mode_t mode)
 {
-        (void)mode;
-        return __tracer_open(gd->private_data);
+	(void)mode;
+	return __tracer_open(gd->private_data);
 }
 
 static void snap_release(struct gendisk *gd)
 {
-        __tracer_close(gd->private_data);
+	__tracer_close(gd->private_data);
 }
 #else
 static int snap_open(struct block_device *bdev, fmode_t mode)
 {
-        return __tracer_open(bdev->bd_disk->private_data);
+	return __tracer_open(bdev->bd_disk->private_data);
 }
 
 static void snap_release(struct gendisk *gd, fmode_t mode)
 {
-        __tracer_close(gd->private_data);
+	__tracer_close(gd->private_data);
 }
 #endif
 
 #ifndef USE_BDOPS_SUBMIT_BIO
 // Linux version < 5.9
-MRF_RETURN_TYPE snap_mrf(struct request_queue *q, struct bio *bio){
-    struct snap_device *dev = q->queuedata;
+MRF_RETURN_TYPE snap_mrf(struct request_queue *q, struct bio *bio)
+{
+	struct snap_device *dev = q->queuedata;
 #else
 // Linux version >= 5.9
-MRF_RETURN_TYPE snap_mrf(struct bio *bio){
-    struct snap_device *dev = dattobd_bio_bi_disk(bio)->queue->queuedata;
+MRF_RETURN_TYPE snap_mrf(struct bio *bio)
+{
+	struct snap_device *dev = dattobd_bio_bi_disk(bio)->queue->queuedata;
 #endif
-    //if a write request somehow gets sent in, discard it
-    if(bio_data_dir(bio)){
-        dattobd_bio_endio(bio, -EOPNOTSUPP);
-        MRF_RETURN(0);
-    }else if(tracer_read_fail_state(dev)){
-        dattobd_bio_endio(bio, -EIO);
-        MRF_RETURN(0);
-    }else if(!test_bit(ACTIVE, &dev->sd_state)){
-        dattobd_bio_endio(bio, -EBUSY);
-        MRF_RETURN(0);
-    }
+	//if a write request somehow gets sent in, discard it
+	if (bio_data_dir(bio)) {
+		dattobd_bio_endio(bio, -EOPNOTSUPP);
+		MRF_RETURN(0);
+	} else if (tracer_read_fail_state(dev)) {
+		dattobd_bio_endio(bio, -EIO);
+		MRF_RETURN(0);
+	} else if (!test_bit(ACTIVE, &dev->sd_state)) {
+		dattobd_bio_endio(bio, -EBUSY);
+		MRF_RETURN(0);
+	}
 
-    //queue bio for processing by kernel thread
-    bio_queue_add(&dev->sd_cow_bios, bio);
+	//queue bio for processing by kernel thread
+	bio_queue_add(&dev->sd_cow_bios, bio);
 
-    MRF_RETURN(0);
+	MRF_RETURN(0);
 }
 
 static const struct block_device_operations snap_ops = {
-        .owner = THIS_MODULE,
-        .open = snap_open,
-        .release = snap_release,
+	.owner = THIS_MODULE,
+	.open = snap_open,
+	.release = snap_release,
 #ifdef USE_BDOPS_SUBMIT_BIO
-        .submit_bio = snap_mrf
+	.submit_bio = snap_mrf
 #endif
 };
 
 const struct block_device_operations *get_snap_ops(void)
 {
-        return &snap_ops;
+	return &snap_ops;
 }

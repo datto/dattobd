@@ -15,48 +15,48 @@
 #include <linux/limits.h>
 #include <linux/types.h>
 
-#define DATTOBD_VERSION "0.12.2"
+#define DATTOBD_VERSION "0.12.4"
 #define DATTO_IOCTL_MAGIC 0x91
 
 struct setup_params {
-        char *bdev; // name of block device to snapshot
-        char *cow; // name of cow file for snapshot
-        unsigned long fallocated_space; // space allocated to the cow file (in
-                                        // megabytes)
-        unsigned long cache_size; // maximum cache size (in bytes)
-        unsigned int minor; // requested minor number of the device
+	char *bdev; // name of block device to snapshot
+	char *cow; // name of cow file for snapshot
+	unsigned long fallocated_space; // space allocated to the cow file (in
+		// megabytes)
+	unsigned long cache_size; // maximum cache size (in bytes)
+	unsigned int minor; // requested minor number of the device
 };
 
 struct reload_params {
-        char *bdev; // name of block device to snapshot
-        char *cow; // name of cow file for snapshot
-        unsigned long cache_size; // maximum cache size (in bytes)
-        unsigned int minor; // requested minor number of the device
+	char *bdev; // name of block device to snapshot
+	char *cow; // name of cow file for snapshot
+	unsigned long cache_size; // maximum cache size (in bytes)
+	unsigned int minor; // requested minor number of the device
 };
 
 struct transition_snap_params {
-        char *cow; // name of cow file for snapshot
-        unsigned long fallocated_space; // space allocated to the cow file (in
-                                        // bytes)
-        unsigned int minor; // requested minor
+	char *cow; // name of cow file for snapshot
+	unsigned long fallocated_space; // space allocated to the cow file (in
+		// bytes)
+	unsigned int minor; // requested minor
 };
 
 struct reconfigure_params {
-        unsigned long cache_size; // maximum cache size (in bytes)
-        unsigned int minor; // requested minor number of the device
+	unsigned long cache_size; // maximum cache size (in bytes)
+	unsigned int minor; // requested minor number of the device
 };
 
 struct expand_cow_file_params {
-        uint64_t size; // size in mib
+	uint64_t size; // size in mib
 
-        unsigned int minor; // minor to extend
+	unsigned int minor; // minor to extend
 };
 
 struct reconfigure_auto_expand_params {
-        uint64_t step_size; // step size in mib
-        uint64_t reserved_space; // reserved space in mib
+	uint64_t step_size; // step size in mib
+	uint64_t reserved_space; // reserved space in mib
 
-        unsigned int minor; // minor to configure
+	unsigned int minor; // minor to configure
 };
 
 #define COW_UUID_SIZE 16
@@ -76,52 +76,50 @@ struct reconfigure_auto_expand_params {
  * COW file.
  */
 struct cow_header {
-        uint32_t magic; // COW header magic
-        uint32_t flags; // COW file flags
-        uint64_t fpos; // current file offset
-        uint64_t fsize; // file size
-        uint64_t seqid; // seqential id of snapshot (starts at 1)
-        uint8_t uuid[COW_UUID_SIZE]; // uuid for this series of snapshots
-        uint64_t version; // version of cow file format
-        uint64_t nr_changed_blocks; // number of changed blocks since last
-                                    // snapshot
+	uint32_t magic; // COW header magic
+	uint32_t flags; // COW file flags
+	uint64_t fpos; // current file offset
+	uint64_t fsize; // file size
+	uint64_t seqid; // seqential id of snapshot (starts at 1)
+	uint8_t uuid[COW_UUID_SIZE]; // uuid for this series of snapshots
+	uint64_t version; // version of cow file format
+	uint64_t nr_changed_blocks; // number of changed blocks since last
+		// snapshot
 };
 
 struct dattobd_info {
-        unsigned int minor;
-        unsigned long state;
-        int error;
-        unsigned long cache_size;
-        unsigned long long falloc_size;
-        unsigned long long seqid;
-        char uuid[COW_UUID_SIZE];
-        char cow[PATH_MAX];
-        char bdev[PATH_MAX];
-        unsigned long long version;
-        unsigned long long nr_changed_blocks;
+	unsigned int minor;
+	unsigned long state;
+	int error;
+	unsigned long cache_size;
+	unsigned long long falloc_size;
+	unsigned long long seqid;
+	char uuid[COW_UUID_SIZE];
+	char cow[PATH_MAX];
+	char bdev[PATH_MAX];
+	unsigned long long version;
+	unsigned long long nr_changed_blocks;
 };
 
-#define IOCTL_SETUP_SNAP                                                       \
-        _IOW(DATTO_IOCTL_MAGIC, 1, struct setup_params) // in: see above
-#define IOCTL_RELOAD_SNAP                                                      \
-        _IOW(DATTO_IOCTL_MAGIC, 2, struct reload_params) // in: see above
-#define IOCTL_RELOAD_INC                                                       \
-        _IOW(DATTO_IOCTL_MAGIC, 3, struct reload_params) // in: see above
-#define IOCTL_DESTROY _IOW(DATTO_IOCTL_MAGIC, 4, unsigned int) // in: minor
-#define IOCTL_TRANSITION_INC                                                   \
-        _IOW(DATTO_IOCTL_MAGIC, 5, unsigned int) // in: minor
-#define IOCTL_TRANSITION_SNAP                                                  \
-        _IOW(DATTO_IOCTL_MAGIC, 6, struct transition_snap_params) // in: see
-                                                                  // above
-#define IOCTL_RECONFIGURE                                                      \
-        _IOW(DATTO_IOCTL_MAGIC, 7, struct reconfigure_params) // in: see above
-#define IOCTL_DATTOBD_INFO                                                     \
-        _IOR(DATTO_IOCTL_MAGIC, 8, struct dattobd_info) // in: see above
+#define IOCTL_SETUP_SNAP \
+	_IOW(DATTO_IOCTL_MAGIC, 1, struct setup_params)
+#define IOCTL_RELOAD_SNAP \
+	_IOW(DATTO_IOCTL_MAGIC, 2, struct reload_params)
+#define IOCTL_RELOAD_INC \
+	_IOW(DATTO_IOCTL_MAGIC, 3, struct reload_params)
+#define IOCTL_DESTROY _IOW(DATTO_IOCTL_MAGIC, 4, unsigned int)
+#define IOCTL_TRANSITION_INC \
+	_IOW(DATTO_IOCTL_MAGIC, 5, unsigned int)
+#define IOCTL_TRANSITION_SNAP \
+	_IOW(DATTO_IOCTL_MAGIC, 6, struct transition_snap_params)
+#define IOCTL_RECONFIGURE \
+	_IOW(DATTO_IOCTL_MAGIC, 7, struct reconfigure_params)
+#define IOCTL_DATTOBD_INFO \
+	_IOR(DATTO_IOCTL_MAGIC, 8, struct dattobd_info)
 #define IOCTL_GET_FREE _IOR(DATTO_IOCTL_MAGIC, 9, int)
-#define IOCTL_EXPAND_COW_FILE                                                  \
-        _IOW(DATTO_IOCTL_MAGIC, 10, struct expand_cow_file_params) // in: see above
-#define IOCTL_RECONFIGURE_AUTO_EXPAND                                          \
-        _IOW(DATTO_IOCTL_MAGIC, 11, struct reconfigure_auto_expand_params) 
-                                                              // in: see above
+#define IOCTL_EXPAND_COW_FILE \
+	_IOW(DATTO_IOCTL_MAGIC, 10, struct expand_cow_file_params)
+#define IOCTL_RECONFIGURE_AUTO_EXPAND \
+	_IOW(DATTO_IOCTL_MAGIC, 11, struct reconfigure_auto_expand_params)
 
 #endif /* DATTOBD_H_ */
