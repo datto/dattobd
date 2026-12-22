@@ -28,6 +28,12 @@ struct dattobd_info {
     unsigned long long nr_changed_blocks;
 };
 
+struct dattobd_cow_dev_info {
+    unsigned int minor;
+    char cow_dev[PATH_MAX];
+    char cow[PATH_MAX];
+};
+
 int dattobd_setup_snapshot(unsigned int minor, char *bdev, char *cow, unsigned long fallocated_space, unsigned long cache_size);
 int dattobd_reload_snapshot(unsigned int minor, char *bdev, char *cow, unsigned long cache_size);
 int dattobd_reload_incremental(unsigned int minor, char *bdev, char *cow, unsigned long cache_size);
@@ -37,6 +43,11 @@ int dattobd_transition_snapshot(unsigned int minor, char *cow, unsigned long fal
 int dattobd_reconfigure(unsigned int minor, unsigned long cache_size);
 int dattobd_info(unsigned int minor, struct dattobd_info *info);
 int dattobd_get_free_minor(void);
+int dattobd_setup_snapshot_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long fallocated_space, unsigned long cache_size);
+int dattobd_reload_snapshot_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long cache_size);
+int dattobd_reload_incremental_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long cache_size);
+int dattobd_transition_snapshot_cow_dev(unsigned int minor, char *cow, char *cow_dev, unsigned long fallocated_space);
+int dattobd_cow_dev_info(unsigned int minor, struct dattobd_cow_dev_info *info);
 """)
 
 lib = ffi.dlopen("../lib/libdattobd.so")
@@ -144,12 +155,95 @@ def info(minor):
         "error": di.error,
         "cache_size": di.cache_size,
         "falloc_size": di.falloc_size,
+        "seqid": di.seqid,
         "uuid": uuid,
         "cow": ffi.string(di.cow).decode("utf-8"),
         "bdev": ffi.string(di.bdev).decode("utf-8"),
         "version": di.version,
         "nr_changed_blocks": di.nr_changed_blocks,
     }
+
+def _cow_dev_arg(cow_dev):
+    # None selects the default: the cow file is on the device being snapshot
+    return ffi.NULL if cow_dev is None else cow_dev.encode("utf-8")
+
+
+def setup_cow_dev(minor, device, cow_file, cow_dev, fallocated_space=0, cache_size=0):
+    ret = lib.dattobd_setup_snapshot_cow_dev(
+        minor,
+        device.encode("utf-8"),
+        cow_file.encode("utf-8"),
+        _cow_dev_arg(cow_dev),
+        fallocated_space,
+        cache_size
+    )
+
+    if ret != 0:
+        return ffi.errno
+
+    util.settle()
+    return 0
+
+
+def reload_snapshot_cow_dev(minor, device, cow_file, cow_dev, cache_size=0):
+    ret = lib.dattobd_reload_snapshot_cow_dev(
+        minor,
+        device.encode("utf-8"),
+        cow_file.encode("utf-8"),
+        _cow_dev_arg(cow_dev),
+        cache_size
+    )
+
+    if ret != 0:
+        return ffi.errno
+
+    util.settle()
+    return 0
+
+
+def reload_incremental_cow_dev(minor, device, cow_file, cow_dev, cache_size=0):
+    ret = lib.dattobd_reload_incremental_cow_dev(
+        minor,
+        device.encode("utf-8"),
+        cow_file.encode("utf-8"),
+        _cow_dev_arg(cow_dev),
+        cache_size
+    )
+
+    if ret != 0:
+        return ffi.errno
+
+    util.settle()
+    return 0
+
+
+def transition_to_snapshot_cow_dev(minor, cow_file, cow_dev, fallocated_space=0):
+    ret = lib.dattobd_transition_snapshot_cow_dev(
+        minor,
+        cow_file.encode("utf-8"),
+        _cow_dev_arg(cow_dev),
+        fallocated_space
+    )
+
+    if ret != 0:
+        return ffi.errno
+
+    util.settle()
+    return 0
+
+
+def cow_dev_info(minor):
+    ci = ffi.new("struct dattobd_cow_dev_info *")
+    ret = lib.dattobd_cow_dev_info(minor, ci)
+    if ret != 0:
+        return None
+
+    return {
+        "minor": minor,
+        "cow_dev": ffi.string(ci.cow_dev).decode("utf-8"),
+        "cow": ffi.string(ci.cow).decode("utf-8"),
+    }
+
 
 def get_free_minor():
     ret = lib.dattobd_get_free_minor()
