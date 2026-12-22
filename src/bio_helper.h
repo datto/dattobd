@@ -69,13 +69,6 @@ typedef struct bio_vec bio_iter_bvec_t;
 #define dev_bioset(dev) (&(dev)->sd_bioset)
 #endif
 
-struct bio_sector_map {
-        struct bio *bio;
-        sector_t sect;
-        unsigned int size;
-        struct bio_sector_map *next;
-};
-
 struct request_queue *dattobd_bio_get_queue(struct bio *bio);
 
 void dattobd_bio_set_dev(struct bio *bio, struct block_device *bdev);
