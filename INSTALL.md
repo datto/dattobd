@@ -71,6 +71,13 @@ Note that this build process, while it _should_ work with any distribution, has 
 sudo apt-get install linux-headers-$(uname -r) build-essential
 ```
 
+On Debian 11/12, the `linux-image-<version>` package only ships a stub
+`/boot/System.map-<version>`; the real map is in `linux-image-<version>-dbg`.
+Installing `linux-image-<version>-dbg` beforehand avoids the download, and
+`genconfig.sh` can fall back to downloading and extracting only the `System.map`
+from that package, which must be available from a configured apt source when
+the module is built for a kernel other than the running one.
+
 #### RHEL/CentOS/Fedora
 ```
 sudo yum install kernel-devel-$(uname -r)
