@@ -140,10 +140,11 @@ static int snap_trace_bio(struct snap_device *dev, struct bio *bio)
         start_sect = ROUND_DOWN(bio_sector(bio) - dev->sd_sect_off,
                         SECTORS_PER_BLOCK) +
                 dev->sd_sect_off;
-        end_sect = ROUND_UP(bio_sector(bio) + (bio_size(bio) / SECTOR_SIZE) -
-                        dev->sd_sect_off,
-                        SECTORS_PER_BLOCK) +
+        end_sect = bio_sector(bio) + (bio_size(bio) / SECTOR_SIZE) -
                 dev->sd_sect_off;
+        if (end_sect > dev->sd_size)
+                end_sect = dev->sd_size;
+        end_sect = ROUND_UP(end_sect, SECTORS_PER_BLOCK) + dev->sd_sect_off;
         pages = (end_sect - start_sect) / SECTORS_PER_PAGE;
 
         // allocate tracing_params struct to hold all pointers we will need
@@ -548,6 +549,8 @@ static int __tracer_setup_cow(struct snap_device *dev,
                               unsigned long cache_size, const uint8_t *uuid,
                               uint64_t seqid, int open_method)
 {
+        uint64_t blocks =
+                NUM_SEGMENTS(size, COW_BLOCK_LOG_SIZE - SECTOR_SHIFT);
         int ret;
         uint64_t max_file_size;
 
@@ -588,7 +591,7 @@ static int __tracer_setup_cow(struct snap_device *dev,
 
                         // create and open the cow manager
                         LOG_DEBUG("creating cow manager");
-                        ret = cow_init(dev, cow_path, SECTOR_TO_BLOCK(size),
+                        ret = cow_init(dev, cow_path, blocks,
                                        COW_SECTION_SIZE, dev->sd_cache_size,
                                        max_file_size, uuid, seqid,
                                        &dev->sd_cow);
@@ -597,7 +600,8 @@ static int __tracer_setup_cow(struct snap_device *dev,
                 } else {
                         // reload the cow manager
                         LOG_DEBUG("reloading cow manager");
-                        ret = cow_reload(dev, cow_path, SECTOR_TO_BLOCK(size),
+                        ret = cow_reload(dev, cow_path, blocks,
+                                         SECTOR_TO_BLOCK(size),
                                          COW_SECTION_SIZE, dev->sd_cache_size,
                                          (open_method == 2), &dev->sd_cow);
                         if (ret)

@@ -70,6 +70,9 @@ struct reconfigure_auto_expand_params {
 
 #define COW_VERSION_0 0
 #define COW_VERSION_CHANGED_BLOCKS 1
+/* Index sized from the rounded-up block count (one section per
+ * COW_SECTION_SIZE blocks); older versions rounded down, see cow_reload(). */
+#define COW_VERSION_CEIL_INDEX 2
 
 /**
  * struct cow_header - Encapsulates the values stored at the beginning of the

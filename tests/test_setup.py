@@ -80,7 +80,7 @@ class TestSetup(DeviceTestCase):
         self.assertEqual(snapdev["state"], 3)
         self.assertEqual(snapdev["cow"], "/{}".format(self.cow_file))
         self.assertEqual(snapdev["bdev"], self.device)
-        self.assertEqual(snapdev["version"], 1)
+        self.assertEqual(snapdev["version"], 2)
 
 
 if __name__ == "__main__":

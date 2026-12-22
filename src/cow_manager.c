@@ -578,6 +578,7 @@ static unsigned long __cow_calculate_allowed_sects(unsigned long cache_size,
  * @dev: The &struct snap_device to which COW manager will reference.
  * @path: The path to the COW file.
  * @elements: typically the number of sectors on the block device.
+ * @floor_elements: the COW block count rounded down, used for old COW files.
  * @sect_size: The basic unit of size that the &struct cow_manager works with.
  * @cache_size: The amount of RAM dedicated to the data cache.
  * @index_only: int encoded bool indicating whether the COW file should be in
@@ -589,7 +590,8 @@ static unsigned long __cow_calculate_allowed_sects(unsigned long cache_size,
  * * !0 - errno indicating the error
  */
 int cow_reload(struct snap_device* dev, const char *path, uint64_t elements,
-               unsigned long sect_size, unsigned long cache_size, int index_only,
+               uint64_t floor_elements, unsigned long sect_size,
+               unsigned long cache_size, int index_only,
                struct cow_manager **cm_out)
 {
         int ret;
@@ -612,17 +614,28 @@ int cow_reload(struct snap_device* dev, const char *path, uint64_t elements,
         cm->allocated_sects = 0;
         cm->sect_size = sect_size;
         cm->log_sect_pages = get_order(sect_size * sizeof(uint64_t));
-        cm->total_sects =
-                NUM_SEGMENTS(elements, cm->log_sect_pages + PAGE_SHIFT - 3);
-        cm->allowed_sects =
-                __cow_calculate_allowed_sects(cache_size, cm->total_sects);
-        cm->data_offset = COW_HEADER_SIZE + (cm->total_sects * (sect_size * sizeof(uint64_t)));
         cm->auto_expand = NULL;
         cm->dev = dev;
 
         ret = __cow_open_header(cm, index_only, 1);
         if (ret)
                 goto error;
+
+        /*
+         * Old files used the rounded-down block count; keeping it makes the last
+         * partial block fail with -EINVAL instead of reading/writing COW data.
+         */
+        if (cm->version < COW_VERSION_CEIL_INDEX)
+                cm->total_sects =
+                        NUM_SEGMENTS(floor_elements,
+                                     cm->log_sect_pages + PAGE_SHIFT - 3);
+        else
+                cm->total_sects =
+                        NUM_SEGMENTS(elements,
+                                     cm->log_sect_pages + PAGE_SHIFT - 3);
+        cm->allowed_sects =
+                __cow_calculate_allowed_sects(cache_size, cm->total_sects);
+        cm->data_offset = COW_HEADER_SIZE + (cm->total_sects * (sect_size * sizeof(uint64_t)));
 
         LOG_DEBUG("allocating cow manager array (%lu sections)",
                   cm->total_sects);
@@ -709,7 +722,7 @@ int cow_init(struct snap_device *dev, const char *path, uint64_t elements, unsig
         if (ret)
                 goto error;
 
-        cm->version = COW_VERSION_CHANGED_BLOCKS;
+        cm->version = COW_VERSION_CEIL_INDEX;
         cm->nr_changed_blocks = 0;
         cm->flags = 0;
         cm->allocated_sects = 0;
@@ -844,6 +857,12 @@ int cow_read_mapping(struct cow_manager *cm, uint64_t pos, uint64_t *out)
         int ret;
         uint64_t sect_idx = pos;
         unsigned long sect_pos = do_div(sect_idx, cm->sect_size);
+        if (sect_idx >= cm->total_sects) {
+                LOG_ERROR(-EINVAL,
+                          "cow section index %llu out of range (total %lu)",
+                          (unsigned long long)sect_idx, cm->total_sects);
+                return -EINVAL;
+        }
 
         cm->sects[sect_idx].usage++;
 
@@ -890,6 +909,12 @@ int __cow_write_mapping(struct cow_manager *cm, uint64_t pos, uint64_t val)
         uint64_t sect_idx = pos;
         unsigned long sect_pos = do_div(sect_idx, cm->sect_size);
         //do_div modifies sect_idx to be the quotient of pos divided by cm->sect_size and returns the remainder
+        if (sect_idx >= cm->total_sects) {
+                LOG_ERROR(-EINVAL,
+                          "cow section index %llu out of range (total %lu)",
+                          (unsigned long long)sect_idx, cm->total_sects);
+                return -EINVAL;
+        }
 
         cm->sects[sect_idx].usage++;
 
