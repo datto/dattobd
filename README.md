@@ -29,7 +29,7 @@ The primary intended use case of Dattobd is for backing up live Linux systems. T
 	```
 
 
-This will create a snapshot of the root volume at `/dev/datto0` with a backing COW file at `/.datto`. This file must exist on the volume that will be snapshotted.
+This will create a snapshot of the root volume at `/dev/datto0` with a backing COW file at `/.datto`. By default this file must exist on the volume that will be snapshotted. Optionally, the COW file can be kept on another block device instead, given with `-d` (for example `dbdctl setup-snapshot -d /dev/sdb1 /dev/sda1 /backups/.datto 0` with `/dev/sdb1` mounted at `/backups`); see "COW FILE ON ANOTHER BLOCK DEVICE" in [dbdctl.8.md](doc/dbdctl.8.md) for the rules.
 
 3) Copy the image off the block device:
 
@@ -88,6 +88,8 @@ The current status of the dattobd driver can be read from the file `/proc/datto-
 * `minor`: The minor number of the snapshot (for identification purposes).
 * `cow_file`: The path to the cow file *relative* to the mountpoint of the block device. If the device is in an unverified state, the path is presented as it was given to the driver.
 * `block_device`: The block device being tracked by this device.
+* `cow_device`: The block device holding the cow file. Only present if the cow file is on another block device than the one being tracked (`dbdctl -d`); `cow_file` is then relative to the mountpoint of this device.
+* `cow_file_absolute`: The absolute path of the cow file, used to open it again when the devices are mounted again. Only present with `cow_device`, once the cow file has been opened.
 * `max_cache`: The maximum amount of memory that may be used to cache metadata for this device (in bytes).
 * `fallocate`: The preallocated size of the cow file (in bytes). This will not be printed if the device is in the unverified state.
 * `cow_size_current`: The current size of the cow file (in bytes). This will not be printed if the device is in the unverified state.

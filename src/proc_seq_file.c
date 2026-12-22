@@ -176,6 +176,16 @@ static int dattobd_proc_show(struct seq_file *m, void *v)
                            dev->sd_cow_path);
                 seq_printf(m, "\t\t\t\"block_device\": \"%s\",\n",
                            dev->sd_bdev_path);
+                // only shown with a separate cow device, so the output for a
+                // cow file on the device being snapshot does not change
+                if (snap_cow_on_separate_dev(dev)) {
+                        seq_printf(m, "\t\t\t\"cow_device\": \"%s\",\n",
+                                   dev->sd_cow_dev_path);
+                        if (dev->sd_cow_abs_path)
+                                seq_printf(m,
+                                           "\t\t\t\"cow_file_absolute\": \"%s\",\n",
+                                           dev->sd_cow_abs_path);
+                }
                 seq_printf(m, "\t\t\t\"max_cache\": %lu,\n",
                            (dev->sd_cache_size) ?
                                    dev->sd_cache_size :

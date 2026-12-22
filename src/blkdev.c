@@ -8,6 +8,10 @@
 #include "logging.h"
 #include <linux/version.h>
 
+#ifdef HAVE_UAPI_MOUNT_H
+#include <uapi/linux/mount.h>
+#endif
+
 #if !defined HAVE_BLKDEV_GET_BY_PATH && !defined HAVE_BLKDEV_GET_BY_PATH_4 && !defined HAVE_BDEV_OPEN_BY_PATH && !defined HAVE_BDEV_FILE_OPEN_BY_PATH
 
 /**
@@ -305,4 +309,45 @@ int dattobd_get_kstatfs(struct block_device* bd, struct kstatfs* statfs){
 done:
         dattobd_drop_super(sb);
         return ret;
+}
+
+/**
+ * dattobd_bdev_mounted_writable() - Checks whether a file system is mounted
+ * read-write on the block device.
+ *
+ * @bd: block device structure pointer.
+ *
+ * Return:
+ * * 0 - not mounted, or mounted read-only.
+ * * 1 - mounted read-write.
+ */
+int dattobd_bdev_mounted_writable(struct block_device *bd)
+{
+        int writable = 0;
+        struct super_block *sb = dattobd_get_super(bd);
+
+        if (!IS_ERR_OR_NULL(sb)) {
+                writable = !(sb->s_flags & MS_RDONLY);
+                dattobd_drop_super(sb);
+        }
+
+        return writable;
+}
+
+/**
+ * dattobd_bdevs_overlap() - Checks whether two block devices share sectors,
+ * i.e. they are the same device, or a whole disk and one of its partitions.
+ *
+ * @a: block device structure pointer.
+ * @b: block device structure pointer.
+ *
+ * Return: true if the devices overlap.
+ */
+bool dattobd_bdevs_overlap(struct block_device *a, struct block_device *b)
+{
+        if (a == b)
+                return true;
+        if (bdev_whole(a) != bdev_whole(b))
+                return false;
+        return a == bdev_whole(a) || b == bdev_whole(b);
 }

@@ -950,8 +950,9 @@ retry:
                 // try expansion of cow_file
                 if(cm->auto_expand){
                         kstatfs_ret = 0;
-                        if(cm->dev && cm->dev->sd_base_dev){
-                                kstatfs_ret = dattobd_get_kstatfs(cm->dev->sd_base_dev->bdev, &kstatfs);
+                        // free space of the file system holding the cow file
+                        if(cm->dev && snap_cow_bdev(cm->dev)){
+                                kstatfs_ret = dattobd_get_kstatfs(snap_cow_bdev(cm->dev), &kstatfs);
                         }
 
                         if(!kstatfs_ret){
