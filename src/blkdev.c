@@ -193,6 +193,8 @@ void dattobd_drop_super(struct super_block *sb)
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,0)
         return;
 #elif GET_ACTIVE_SUPER_ADDR != 0
+        if (sb)
+                deactivate_super(sb);
         return;
 #else
         #error "Could not determine super block of block device"
