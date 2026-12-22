@@ -22,6 +22,62 @@ if [ ! -z "$1" ]; then
 	KERNEL_VERSION="$1"
 fi
 
+SYSTEM_MAP_TMPDIR=""
+cleanup_system_map_tmpdir() {
+	if [ -n "$SYSTEM_MAP_TMPDIR" ]; then
+		rm -rf "$SYSTEM_MAP_TMPDIR"
+		SYSTEM_MAP_TMPDIR=""
+	fi
+}
+trap cleanup_system_map_tmpdir EXIT
+
+# Debian 11/12 linux-image packages ship only a stub System.map; the real map is in
+# linux-image-<version>-dbg. Download the -dbg package into a temporary directory and
+# extract only the System.map without installing it or writing outside the temporary directory.
+deb_extract_system_map() {
+	local DBG_PACKAGE="linux-image-${KERNEL_VERSION}-dbg"
+	local TMP_DIR
+	local DEB_FILE=""
+	local MAP_FILE
+	local FILE
+
+	if ! TMP_DIR=$(mktemp -d "$SRC_DIR/.genconfig-system-map.XXXXXX"); then
+		echo "Could not create temporary directory for ${DBG_PACKAGE}"
+		return 1
+	fi
+	SYSTEM_MAP_TMPDIR="$TMP_DIR"
+
+	if ! ( cd "$TMP_DIR" && apt-get download "$DBG_PACKAGE" ); then
+		echo "Could not download ${DBG_PACKAGE}"
+		return 1
+	fi
+
+	for FILE in "$TMP_DIR"/linux-image-${KERNEL_VERSION}-dbg*.deb; do
+		if [ -f "$FILE" ]; then
+			DEB_FILE="$FILE"
+			break
+		fi
+	done
+	if [ -z "$DEB_FILE" ]; then
+		echo "Could not find downloaded ${DBG_PACKAGE} package"
+		return 1
+	fi
+
+	if ! ( set -o pipefail; dpkg-deb --fsys-tarfile "$DEB_FILE" | tar -x -C "$TMP_DIR" "./usr/lib/debug/boot/System.map-${KERNEL_VERSION}" ); then
+		echo "Could not extract System.map-${KERNEL_VERSION} from ${DBG_PACKAGE}"
+		return 1
+	fi
+
+	MAP_FILE="$TMP_DIR/usr/lib/debug/boot/System.map-${KERNEL_VERSION}"
+	if [ ! -f "$MAP_FILE" ] || ! grep -q '__per_cpu_start' "$MAP_FILE"; then
+		echo "Extracted System.map-${KERNEL_VERSION} from ${DBG_PACKAGE} is not usable"
+		return 1
+	fi
+
+	SYSTEM_MAP_FILE="$MAP_FILE"
+	return 0
+}
+
 SYSTEM_MAP_FILE_VARIANTS=(
 	"/lib/modules/${KERNEL_VERSION}/System.map"
 	"/boot/System.map-${KERNEL_VERSION}"
@@ -40,8 +96,16 @@ if [ -z "$SYSTEM_MAP_FILE" ]; then
 		echo "System.map file not found for current kernel version; using /proc/kallsyms"
 		SYSTEM_MAP_FILE="/proc/kallsyms"
 	else
-		echo "System.map file not found for kernel version ${KERNEL_VERSION}"
-		exit 1
+		if [ -f /etc/debian_version ]; then
+			echo "System.map file not found for kernel version ${KERNEL_VERSION}; trying to extract it from linux-image-${KERNEL_VERSION}-dbg"
+			if ! deb_extract_system_map; then
+				echo "Could not obtain System.map for kernel version ${KERNEL_VERSION}; it is provided by the linux-image-${KERNEL_VERSION}-dbg package"
+				exit 1
+			fi
+		else
+			echo "System.map file not found for kernel version ${KERNEL_VERSION}"
+			exit 1
+		fi
 	fi
 fi
 
