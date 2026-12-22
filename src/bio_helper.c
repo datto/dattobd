@@ -17,6 +17,23 @@
 #endif
 
 /**
+ * struct clone_ctx - Per-clone state carried in bi_private while a read clone
+ * is in flight.
+ *
+ * @tp: The &struct tracing_params the clone belongs to.
+ * @sect: The starting sector of the clone (absolute, on the base device).
+ * @size: The number of bytes in the clone.
+ *
+ * Allocated by bio_make_read_clone() and freed by __on_bio_read_complete()
+ * (or by bio_make_read_clone() on error).
+ */
+struct clone_ctx {
+        struct tracing_params *tp;
+        sector_t sect;
+        unsigned int size;
+};
+
+/**
  * dattobd_bio_get_queue() - Gets the request queue for the given block
  * I/O operation.
  *
@@ -393,9 +410,9 @@ void dattobd_bio_endio(struct bio *bio, int err)
 static void __on_bio_read_complete(struct bio *bio, int err)
 {
         int ret;
-        struct tracing_params *tp = bio->bi_private;
+        struct clone_ctx *ctx = bio->bi_private;
+        struct tracing_params *tp = ctx->tp;
         struct snap_device *dev = tp->dev;
-        struct bio_sector_map *map = NULL;
 #ifndef HAVE_BVEC_ITER
         unsigned short i = 0;
 #endif
@@ -412,16 +429,10 @@ static void __on_bio_read_complete(struct bio *bio, int err)
         dattobd_set_bio_ops(bio, REQ_OP_WRITE, 0);
         bio->bi_end_io = NULL;
 
-        // reset the bio iterator to its original state
-        for (map = tp->bio_sects.head; map != NULL && map->bio != NULL;
-             map = map->next) {
-                if (bio == map->bio) {
-                        bio_sector(bio) = map->sect - dev->sd_sect_off;
-                        bio_size(bio) = map->size;
-                        bio_idx(bio) = 0;
-                        break;
-                }
-        }
+        // restore the bio's original sector and size
+        bio_sector(bio) = ctx->sect - dev->sd_sect_off;
+        bio_size(bio) = ctx->size;
+        bio_idx(bio) = 0;
 
         /*
          * Reset the position in each bvec. Unnecessary with bvec iterators.
@@ -442,6 +453,7 @@ static void __on_bio_read_complete(struct bio *bio, int err)
          * kernels
          */
         bio->bi_private = dev;
+        kfree(ctx);
 #ifndef HAVE_BIO_BI_POOL
         bio->bi_destructor = bio_destructor_snap_dev;
 #endif
@@ -458,6 +470,11 @@ static void __on_bio_read_complete(struct bio *bio, int err)
 error:
         LOG_ERROR(ret, "error during bio read complete callback");
         tracer_set_fail_state(dev, ret);
+        bio->bi_private = dev;
+        kfree(ctx);
+#ifndef HAVE_BIO_BI_POOL
+        bio->bi_destructor = bio_destructor_snap_dev;
+#endif
         tp_put(tp);
         bio_free_clone(bio);
 }
@@ -676,7 +693,7 @@ void bio_free_clone(struct bio *bio)
  * contained in an existing bio.
  *
  * @bs: the allocation pool used to allocate the new &struct bio
- * @tp: The &struct tracing_params carried along with the output @struct bio
+ * @tp: The &struct tracing_params the clone belongs to.
  * @orig_bio: The @struct bio to be constructed to read all data from the
  * original bio
  * @sect: The starting sector within the input &struct bio
@@ -698,6 +715,7 @@ int bio_make_read_clone(struct bio_set *bs, struct tracing_params *tp,
                         struct bio **bio_out, unsigned int *bytes_added)
 {
         int ret;
+        struct clone_ctx *ctx;
         struct bio *new_bio;
         struct page *pg;
         unsigned int i;
@@ -767,6 +785,21 @@ int bio_make_read_clone(struct bio_set *bs, struct tracing_params *tp,
 
                 total += bytes;
         }
+
+        ctx = kmalloc(sizeof(struct clone_ctx), GFP_NOIO);
+        if (!ctx) {
+                ret = -ENOMEM;
+                LOG_ERROR(ret, "error allocating read clone context");
+                goto error;
+        }
+
+        ctx->tp = tp;
+        ctx->sect = sect;
+        ctx->size = total;
+        // bi_private held the tp until here: the old-kernel destructor
+        // (bio_destructor_tp()) reads it if construction fails.  The
+        // completion routine replaces the context with the snap_device.
+        new_bio->bi_private = ctx;
 
         *bytes_added = total;
         *bio_out = new_bio;
