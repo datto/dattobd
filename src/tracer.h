@@ -12,6 +12,7 @@
 
 struct request_queue;
 struct dattobd_info;
+struct dattobd_cow_dev_info;
 struct snap_device;
 struct bio;
 
@@ -55,6 +56,9 @@ void tracer_reconfigure(struct snap_device *dev, unsigned long cache_size);
 
 void tracer_dattobd_info(const struct snap_device *dev,
                          struct dattobd_info *info);
+
+void tracer_cow_dev_info(const struct snap_device *dev,
+                         struct dattobd_cow_dev_info *info);
 
 int tracer_expand_cow_file_no_check(struct snap_device *dev, uint64_t size);
 

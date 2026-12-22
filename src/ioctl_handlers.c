@@ -579,6 +579,37 @@ error:
 }
 
 /**
+ * ioctl_cow_dev_info() - Stores the separate cow device of a &struct
+ *                        snap_device in @info.
+ *
+ * @info: A @struct dattobd_cow_dev_info object pointer.
+ *
+ * Return:
+ * * 0 - successful.
+ * * !0 - errno indicating the error.
+ */
+static int ioctl_cow_dev_info(struct dattobd_cow_dev_info *info)
+{
+        int ret;
+        snap_device_array snap_devices = get_snap_device_array();
+
+        LOG_DEBUG("received cow device info ioctl - %u", info->minor);
+
+        // verify that the minor number is valid
+        ret = verify_minor_in_use(info->minor, snap_devices);
+        if (ret) {
+                LOG_ERROR(ret, "error during cow device info ioctl handler");
+                put_snap_device_array(snap_devices);
+                return ret;
+        }
+
+        tracer_cow_dev_info(snap_devices[info->minor], info);
+
+        put_snap_device_array(snap_devices);
+        return 0;
+}
+
+/**
  * get_free_minor() - Determine the next available device minor number.
  *
  * Return: The next available minor number or an errno indicating the error.
@@ -624,6 +655,7 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         char *cow_path = NULL;
         char *cow_dev_path = NULL;
         struct dattobd_info *info = NULL;
+        struct dattobd_cow_dev_info *cow_dev_info = NULL;
         unsigned int minor = 0;
         unsigned long fallocated_space = 0, cache_size = 0;
         struct expand_cow_file_params *expand_params = NULL;
@@ -851,6 +883,40 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 ret = ioctl_transition_snap(minor, cow_path, cow_dev_path,
                                             fallocated_space);
                 break;
+        case IOCTL_COW_DEV_INFO:
+                // zeroed: the whole struct is copied back to user space
+                cow_dev_info = kzalloc(sizeof(struct dattobd_cow_dev_info),
+                                       GFP_KERNEL);
+                if (!cow_dev_info) {
+                        ret = -ENOMEM;
+                        LOG_ERROR(ret, "error allocating memory for cow device "
+                                       "info");
+                        break;
+                }
+
+                if (copy_from_user(&cow_dev_info->minor,
+                                   &((struct dattobd_cow_dev_info __user *)arg)
+                                            ->minor,
+                                   sizeof(cow_dev_info->minor))) {
+                        ret = -EFAULT;
+                        LOG_ERROR(ret, "error copying cow device info struct "
+                                       "from user space");
+                        break;
+                }
+
+                ret = ioctl_cow_dev_info(cow_dev_info);
+                if (ret)
+                        break;
+
+                if (copy_to_user((struct dattobd_cow_dev_info __user *)arg,
+                                 cow_dev_info,
+                                 sizeof(struct dattobd_cow_dev_info))) {
+                        ret = -EFAULT;
+                        LOG_ERROR(ret, "error copying cow device info struct "
+                                       "to user space");
+                        break;
+                }
+                break;
         default:
                 ret = -EINVAL;
                 LOG_ERROR(ret, "invalid ioctl called");
@@ -867,6 +933,7 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         kfree(cow_dev_path);
         if (info)
                 kfree(info);
+        kfree(cow_dev_info);
 
         return ret;
 }

@@ -2509,6 +2509,41 @@ void tracer_dattobd_info(const struct snap_device *dev,
         }
 }
 
+/**
+ * tracer_cow_dev_info() - Fills in the separate cow device of @dev, if any.
+ *
+ * @dev: The &struct snap_device object pointer.
+ * @info: A @struct dattobd_cow_dev_info object pointer. Both strings are left
+ *        empty when the cow file is on the device being snapshot.
+ */
+void tracer_cow_dev_info(const struct snap_device *dev,
+                         struct dattobd_cow_dev_info *info)
+{
+        // the absolute path is only known once the cow file was opened; an
+        // unverified device keeps the absolute path given at reload
+        const char *cow = dev->sd_cow_abs_path ? dev->sd_cow_abs_path :
+                                                 dev->sd_cow_path;
+
+        info->minor = dev->sd_minor;
+        info->cow_dev[0] = '\0';
+        info->cow[0] = '\0';
+
+        if (!snap_cow_on_separate_dev(dev))
+                return;
+
+#ifdef HAVE_STRSCPY
+        strscpy(info->cow_dev, dev->sd_cow_dev_path, PATH_MAX);
+        if (cow)
+                strscpy(info->cow, cow, PATH_MAX);
+#elif defined HAVE_STRLCPY
+        strlcpy(info->cow_dev, dev->sd_cow_dev_path, PATH_MAX);
+        if (cow)
+                strlcpy(info->cow, cow, PATH_MAX);
+#else
+        #error "No strscpy or strlcpy"
+#endif
+}
+
 /************************AUTOMATIC TRANSITION FUNCTIONS************************/
 
 /**

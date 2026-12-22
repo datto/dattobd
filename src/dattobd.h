@@ -134,6 +134,14 @@ struct dattobd_info {
         unsigned long long nr_changed_blocks;
 };
 
+struct dattobd_cow_dev_info {
+        unsigned int minor; // in: minor of the device
+        char cow_dev[PATH_MAX]; // block device holding the cow file, empty
+                                // when it is the device being snapshot
+        char cow[PATH_MAX]; // absolute path of the cow file on cow_dev,
+                            // empty when cow_dev is empty
+};
+
 #define IOCTL_SETUP_SNAP                                                       \
         _IOW(DATTO_IOCTL_MAGIC, 1, struct setup_params) // in: see above
 #define IOCTL_RELOAD_SNAP                                                      \
@@ -159,8 +167,8 @@ struct dattobd_info {
 
 /*
  * Variants of setup / reload / transition to snapshot that take an optional
- * block device holding the cow file. The ioctls 1-11 above keep their numbers
- * and structs.
+ * block device holding the cow file, and the matching info call. The ioctls
+ * 1-11 above keep their numbers and structs.
  */
 #define IOCTL_SETUP_SNAP_COW_DEV                                               \
         _IOW(DATTO_IOCTL_MAGIC, 12, struct setup_cow_dev_params) // in: see above
@@ -171,5 +179,7 @@ struct dattobd_info {
 #define IOCTL_TRANSITION_SNAP_COW_DEV                                          \
         _IOW(DATTO_IOCTL_MAGIC, 15, struct transition_snap_cow_dev_params) // in:
                                                                   // see above
+#define IOCTL_COW_DEV_INFO                                                     \
+        _IOR(DATTO_IOCTL_MAGIC, 16, struct dattobd_cow_dev_info) // in: see above
 
 #endif /* DATTOBD_H_ */
