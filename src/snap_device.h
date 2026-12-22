@@ -20,6 +20,10 @@
 #define ACTIVE 1
 #define UNVERIFIED 2
 
+// where the cow file lives (sd_cow_mode)
+#define COW_ON_BASE_DEV 0 // on the device being snapshot (default)
+#define COW_ON_SEPARATE_DEV 1 // on another block device (sd_cow_dev)
+
 #ifdef USE_BDOPS_SUBMIT_BIO
 struct tracing_ops {
 	struct block_device_operations *bd_ops;
@@ -61,6 +65,12 @@ struct snap_device {
         struct cow_manager *sd_cow; // cow manager
         char *sd_cow_path; // cow file path
         struct inode *sd_cow_inode; // cow file inode
+        int sd_cow_mode; // COW_ON_BASE_DEV or COW_ON_SEPARATE_DEV
+        struct bdev_wrapper *sd_cow_dev; // device holding the cow file
+                                         // (separate cow device only)
+        char *sd_cow_dev_path; // path of that device (separate cow device only)
+        char *sd_cow_abs_path; // absolute path of the cow file, used to reopen
+                               // it (separate cow device only)
         BIO_REQUEST_CALLBACK_FN *sd_orig_request_fn; // block device's original make_request_fn or submit_bio function ptr.
         struct task_struct *sd_cow_thread; // thread for handling file read/writes
         struct bio_queue sd_cow_bios; // list of outstanding cow bios
@@ -85,6 +95,28 @@ struct snap_device {
         struct tracing_ops *sd_tracing_ops; //copy of original block_device_operations but with request_function for tracing
 #endif
 };
+
+/**
+ * snap_cow_on_separate_dev() - Whether the cow file of @dev is on another
+ * block device than the one being snapshot.
+ */
+static inline bool snap_cow_on_separate_dev(const struct snap_device *dev)
+{
+        return dev->sd_cow_mode == COW_ON_SEPARATE_DEV;
+}
+
+/**
+ * snap_cow_bdev() - The block device holding the cow file of @dev: the device
+ * being snapshot, unless a separate cow device is set. NULL if not open.
+ */
+static inline struct block_device *snap_cow_bdev(const struct snap_device *dev)
+{
+        const struct bdev_wrapper *bw = snap_cow_on_separate_dev(dev) ?
+                                                dev->sd_cow_dev :
+                                                dev->sd_base_dev;
+
+        return bw ? bw->bdev : NULL;
+}
 
 int init_snap_device_array(void);
 void cleanup_snap_device_array(void);

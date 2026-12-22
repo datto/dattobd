@@ -55,4 +55,8 @@ void dattobd_blkdev_put(struct bdev_wrapper *bd);
 int dattobd_get_start_sect_by_gendisk_for_bio(struct gendisk* gd, u8 partno, sector_t* result);
 
 int dattobd_get_kstatfs(struct block_device* bd, struct kstatfs* statfs);
+
+int dattobd_bdev_mounted_writable(struct block_device *bd);
+
+bool dattobd_bdevs_overlap(struct block_device *a, struct block_device *b);
 #endif /* BLKDEV_H_ */
