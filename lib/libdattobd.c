@@ -187,3 +187,105 @@ int dattobd_reconfigure_auto_expand(unsigned int minor, uint64_t step_size, uint
 	close(fd);
 	return ret;
 }
+
+/*
+ * The *_cow_dev variants take the block device holding the cow file. A NULL
+ * cow_dev keeps the cow file on the block device being snapshot, as the
+ * functions above do. With a cow_dev, the cow file is given as an absolute
+ * path to a file on that device.
+ */
+
+int dattobd_setup_snapshot_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long fallocated_space, unsigned long cache_size){
+	int fd, ret;
+	struct setup_cow_dev_params sp;
+
+	fd = open("/dev/datto-ctl", O_RDONLY);
+	if(fd < 0) return -1;
+
+	sp.minor = minor;
+	sp.bdev = bdev;
+	sp.cow = cow;
+	sp.cow_dev = cow_dev;
+	sp.fallocated_space = fallocated_space;
+	sp.cache_size = cache_size;
+
+	ret = ioctl(fd, IOCTL_SETUP_SNAP_COW_DEV, &sp);
+
+	close(fd);
+	return ret;
+}
+
+int dattobd_reload_snapshot_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long cache_size){
+	int fd, ret;
+	struct reload_cow_dev_params rp;
+
+	fd = open("/dev/datto-ctl", O_RDONLY);
+	if(fd < 0) return -1;
+
+	rp.minor = minor;
+	rp.bdev = bdev;
+	rp.cow = cow;
+	rp.cow_dev = cow_dev;
+	rp.cache_size = cache_size;
+
+	ret = ioctl(fd, IOCTL_RELOAD_SNAP_COW_DEV, &rp);
+
+	close(fd);
+	return ret;
+}
+
+int dattobd_reload_incremental_cow_dev(unsigned int minor, char *bdev, char *cow, char *cow_dev, unsigned long cache_size){
+	int fd, ret;
+	struct reload_cow_dev_params rp;
+
+	fd = open("/dev/datto-ctl", O_RDONLY);
+	if(fd < 0) return -1;
+
+	rp.minor = minor;
+	rp.bdev = bdev;
+	rp.cow = cow;
+	rp.cow_dev = cow_dev;
+	rp.cache_size = cache_size;
+
+	ret = ioctl(fd, IOCTL_RELOAD_INC_COW_DEV, &rp);
+
+	close(fd);
+	return ret;
+}
+
+int dattobd_transition_snapshot_cow_dev(unsigned int minor, char *cow, char *cow_dev, unsigned long fallocated_space){
+	int fd, ret;
+	struct transition_snap_cow_dev_params tp;
+
+	fd = open("/dev/datto-ctl", O_RDONLY);
+	if(fd < 0) return -1;
+
+	tp.minor = minor;
+	tp.cow = cow;
+	tp.cow_dev = cow_dev;
+	tp.fallocated_space = fallocated_space;
+
+	ret = ioctl(fd, IOCTL_TRANSITION_SNAP_COW_DEV, &tp);
+
+	close(fd);
+	return ret;
+}
+
+int dattobd_cow_dev_info(unsigned int minor, struct dattobd_cow_dev_info *info){
+	int fd, ret;
+
+	if(!info){
+		errno = EINVAL;
+		return -1;
+	}
+
+	fd = open("/dev/datto-ctl", O_RDONLY);
+	if(fd < 0) return -1;
+
+	info->minor = minor;
+
+	ret = ioctl(fd, IOCTL_COW_DEV_INFO, info);
+
+	close(fd);
+	return ret;
+}
