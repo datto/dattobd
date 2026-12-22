@@ -41,6 +41,39 @@ struct transition_snap_params {
         unsigned int minor; // requested minor
 };
 
+/*
+ * The *_cow_dev_params structs are used by the *_COW_DEV ioctls. They take an
+ * optional block device holding the cow file. When cow_dev is NULL the cow file
+ * is on the device being snapshot, exactly as with the ioctls without a cow
+ * device. Otherwise the cow file must be given as an absolute path to a file
+ * on cow_dev, which must be another block device than the one being snapshot.
+ */
+struct setup_cow_dev_params {
+        char *bdev; // name of block device to snapshot
+        char *cow; // name of cow file for snapshot
+        char *cow_dev; // name of block device holding the cow file, or NULL
+        unsigned long fallocated_space; // space allocated to the cow file (in
+                                        // megabytes)
+        unsigned long cache_size; // maximum cache size (in bytes)
+        unsigned int minor; // requested minor number of the device
+};
+
+struct reload_cow_dev_params {
+        char *bdev; // name of block device to snapshot
+        char *cow; // name of cow file for snapshot
+        char *cow_dev; // name of block device holding the cow file, or NULL
+        unsigned long cache_size; // maximum cache size (in bytes)
+        unsigned int minor; // requested minor number of the device
+};
+
+struct transition_snap_cow_dev_params {
+        char *cow; // name of cow file for snapshot
+        char *cow_dev; // name of block device holding the cow file, or NULL
+        unsigned long fallocated_space; // space allocated to the cow file (in
+                                        // megabytes)
+        unsigned int minor; // requested minor
+};
+
 struct reconfigure_params {
         unsigned long cache_size; // maximum cache size (in bytes)
         unsigned int minor; // requested minor number of the device
@@ -123,5 +156,20 @@ struct dattobd_info {
 #define IOCTL_RECONFIGURE_AUTO_EXPAND                                          \
         _IOW(DATTO_IOCTL_MAGIC, 11, struct reconfigure_auto_expand_params) 
                                                               // in: see above
+
+/*
+ * Variants of setup / reload / transition to snapshot that take an optional
+ * block device holding the cow file. The ioctls 1-11 above keep their numbers
+ * and structs.
+ */
+#define IOCTL_SETUP_SNAP_COW_DEV                                               \
+        _IOW(DATTO_IOCTL_MAGIC, 12, struct setup_cow_dev_params) // in: see above
+#define IOCTL_RELOAD_SNAP_COW_DEV                                              \
+        _IOW(DATTO_IOCTL_MAGIC, 13, struct reload_cow_dev_params) // in: see above
+#define IOCTL_RELOAD_INC_COW_DEV                                               \
+        _IOW(DATTO_IOCTL_MAGIC, 14, struct reload_cow_dev_params) // in: see above
+#define IOCTL_TRANSITION_SNAP_COW_DEV                                          \
+        _IOW(DATTO_IOCTL_MAGIC, 15, struct transition_snap_cow_dev_params) // in:
+                                                                  // see above
 
 #endif /* DATTOBD_H_ */

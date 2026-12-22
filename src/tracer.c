@@ -76,12 +76,12 @@ static inline BIO_REQUEST_CALLBACK_FN *dattobd_get_bd_fn(
 
 #define tracer_setup_unverified_inc(dev, minor, bdev_path, cow_path,           \
                                     cache_size, snap_devices)                                \
-        __tracer_setup_unverified(dev, minor, bdev_path, cow_path, cache_size, \
-                                  0, snap_devices)
+        __tracer_setup_unverified(dev, minor, bdev_path, cow_path, NULL,       \
+                                  cache_size, 0, snap_devices)
 #define tracer_setup_unverified_snap(dev, minor, bdev_path, cow_path,          \
                                      cache_size, snap_devices)                               \
-        __tracer_setup_unverified(dev, minor, bdev_path, cow_path, cache_size, \
-                                  1, snap_devices)
+        __tracer_setup_unverified(dev, minor, bdev_path, cow_path, NULL,       \
+                                  cache_size, 1, snap_devices)
 
 #define ROUND_UP(x, chunk) ((((x) + (chunk)-1) / (chunk)) * (chunk))
 #define ROUND_DOWN(x, chunk) (((x) / (chunk)) * (chunk))
@@ -372,6 +372,90 @@ static int file_is_on_bdev(const struct dattobd_mutable_file *dfilp, struct bloc
 }
 
 /**
+ * bdev_holds_cow_file() - Checks whether @bdev overlaps the separate cow device
+ * of another snapshot device. Such a device must not be traced: the cow writes
+ * of one snapshot would then depend on the cow thread of another.
+ *
+ * @bdev: The &struct block_device about to be traced.
+ * @self: The &struct snap_device being set up, skipped.
+ * @snap_devices: the array of snap devices.
+ * @minor_out: the minor of the snapshot whose cow file is on @bdev.
+ *
+ * Return:
+ * * 0 - @bdev holds no other snapshot's cow file
+ * * 1 - it does
+ */
+static int bdev_holds_cow_file(struct block_device *bdev,
+                               const struct snap_device *self,
+                               snap_device_array snap_devices,
+                               unsigned int *minor_out)
+{
+        int i;
+        struct snap_device *dev;
+
+        tracer_for_each(dev, i)
+        {
+                if (!dev || dev == self || !dev->sd_cow_dev)
+                        continue;
+                if (dattobd_bdevs_overlap(dev->sd_cow_dev->bdev, bdev)) {
+                        *minor_out = i;
+                        return 1;
+                }
+        }
+
+        return 0;
+}
+
+/**
+ * cow_dev_is_traced() - Checks whether @bdev overlaps a block device traced by
+ * a snapshot device, including unverified ones (reloaded but not yet
+ * mounted). A separate cow device must not be traced itself.
+ *
+ * @bdev: The candidate cow device.
+ * @snap_devices: the array of snap devices.
+ * @minor_out: the minor of the snapshot tracing @bdev.
+ *
+ * Return:
+ * * 0 - @bdev is not traced
+ * * 1 - it is
+ */
+static int cow_dev_is_traced(struct block_device *bdev,
+                             snap_device_array snap_devices,
+                             unsigned int *minor_out)
+{
+        int i, traced;
+        struct snap_device *dev;
+        struct bdev_wrapper *bw;
+
+        tracer_for_each(dev, i)
+        {
+                if (!dev)
+                        continue;
+
+                if (!test_bit(UNVERIFIED, &dev->sd_state)) {
+                        traced = dev->sd_base_dev &&
+                                 dattobd_bdevs_overlap(dev->sd_base_dev->bdev,
+                                                       bdev);
+                } else {
+                        // an unverified device has no open base device yet
+                        bw = dattobd_blkdev_by_path(dev->sd_bdev_path,
+                                                    FMODE_READ, NULL);
+                        if (IS_ERR(bw))
+                                continue;
+                        traced = dattobd_bdevs_overlap(bw->bdev, bdev);
+                        dattobd_blkdev_put(bw);
+                }
+
+                if (traced) {
+                        *minor_out = i;
+                        return 1;
+                }
+        }
+
+        return 0;
+}
+
+/**
  * minor_range_recalculate() - Updates the device minors tracked by this
  * driver.  This must be done whenever a minor number is no longer in use.
  * 
@@ -520,6 +604,120 @@ static int __tracer_destroy_cow(struct snap_device *dev, int close_method)
 }
 
 /**
+ * __tracer_destroy_cow_dev() - Releases the separate cow device, if any. The
+ * device then keeps its cow file on the base device again.
+ *
+ * @dev: The &struct snap_device that keeps snapshot device state.
+ */
+static void __tracer_destroy_cow_dev(struct snap_device *dev)
+{
+        dev->sd_cow_mode = COW_ON_BASE_DEV;
+
+        if (dev->sd_cow_dev_path) {
+                LOG_DEBUG("freeing cow device path");
+                kfree(dev->sd_cow_dev_path);
+                dev->sd_cow_dev_path = NULL;
+        }
+
+        if (dev->sd_cow_dev) {
+                LOG_DEBUG("releasing cow device");
+                dattobd_blkdev_put(dev->sd_cow_dev);
+                dev->sd_cow_dev = NULL;
+        }
+}
+
+/**
+ * __tracer_setup_cow_dev() - Opens the block device holding the cow file when
+ * it is not the device being snapshot, and checks that it can be used: it
+ * must not overlap the device being snapshot, must not be traced by any
+ * snapshot device, and, if @need_mounted, must be mounted read-write (a new
+ * cow file is about to be created on it).
+ *
+ * @dev: The &struct snap_device that keeps snapshot device state.
+ * @cow_dev_path: Path of the block device holding the cow file.
+ * @base_bdev: The &struct block_device being snapshot.
+ * @need_mounted: Whether the cow device must be mounted read-write now.
+ * @snap_devices: the array of snap devices.
+ *
+ * The device is kept open until __tracer_destroy_cow_dev().
+ *
+ * Return:
+ * * 0 - success
+ * * !0 - errno indicating the error
+ */
+static int __tracer_setup_cow_dev(struct snap_device *dev,
+                                  const char *cow_dev_path,
+                                  struct block_device *base_bdev,
+                                  int need_mounted,
+                                  snap_device_array snap_devices)
+{
+        int ret;
+        unsigned int minor;
+        struct block_device *bdev;
+
+        LOG_DEBUG("ENTER %s cow device '%s'", __func__, cow_dev_path);
+        dev->sd_cow_dev = dattobd_blkdev_by_path(cow_dev_path, FMODE_READ, NULL);
+        if (IS_ERR(dev->sd_cow_dev)) {
+                ret = PTR_ERR(dev->sd_cow_dev);
+                dev->sd_cow_dev = NULL;
+                LOG_ERROR(ret, "error finding cow device '%s'", cow_dev_path);
+                goto error;
+        }
+        dev->sd_cow_mode = COW_ON_SEPARATE_DEV;
+        bdev = dev->sd_cow_dev->bdev;
+
+        ret = pathname_to_absolute(cow_dev_path, &dev->sd_cow_dev_path, NULL);
+        if (ret)
+                goto error;
+
+        if (dattobd_bdevs_overlap(bdev, base_bdev)) {
+                ret = -EINVAL;
+                LOG_ERROR(ret, "cow device '%s' is the device being snapshot "
+                               "(or overlaps it); leave out the cow device to "
+                               "keep the cow file on the device being "
+                               "snapshot", cow_dev_path);
+                goto error;
+        }
+
+        if (cow_dev_is_traced(bdev, snap_devices, &minor)) {
+                ret = -EINVAL;
+                LOG_ERROR(ret, "cow device '%s' is traced by snapshot device "
+                               "%u; a cow device must not be traced itself",
+                          cow_dev_path, minor);
+                goto error;
+        }
+
+        if (need_mounted && !dattobd_bdev_mounted_writable(bdev)) {
+                ret = -EINVAL;
+                LOG_ERROR(ret, "cow device '%s' is not mounted read-write",
+                          cow_dev_path);
+                goto error;
+        }
+
+        return 0;
+
+error:
+        LOG_ERROR(ret, "error setting up cow device");
+        __tracer_destroy_cow_dev(dev);
+        return ret;
+}
+
+/**
+ * __tracer_copy_cow_dev() - Copies the separate cow device fields from @src
+ * to @dest; @dest takes over the reference to the device.
+ *
+ * @src: The &struct snap_device source object pointer.
+ * @dest: The &struct snap_device destination object pointer.
+ */
+static void __tracer_copy_cow_dev(const struct snap_device *src,
+                                  struct snap_device *dest)
+{
+        dest->sd_cow_mode = src->sd_cow_mode;
+        dest->sd_cow_dev = src->sd_cow_dev;
+        dest->sd_cow_dev_path = src->sd_cow_dev_path;
+}
+
+/**
  * __tracer_setup_cow() - Sets up the COW tracking structures.
  *
  * @dev: The &struct snap_device that keeps snapshot device state.
@@ -550,9 +748,15 @@ static int __tracer_setup_cow(struct snap_device *dev,
 {
         int ret;
         uint64_t max_file_size;
-
- #ifdef HAVE_BDEVNAME       
+#ifdef HAVE_BDEVNAME
         char bdev_name[BDEVNAME_SIZE];
+#endif
+
+        // with a separate cow device the file must be on that device
+        if (snap_cow_on_separate_dev(dev))
+                bdev = dev->sd_cow_dev->bdev;
+
+#ifdef HAVE_BDEVNAME
         bdevname(bdev, bdev_name);  
         LOG_DEBUG("bdevname %s, cow_path: %s", bdev_name, cow_path);
 #else
@@ -616,6 +820,13 @@ static int __tracer_setup_cow(struct snap_device *dev,
 #else
                 LOG_ERROR(ret, "'%s' is not on '%pg'", cow_path, bdev);
 #endif
+                if (open_method == 3 && snap_cow_on_separate_dev(dev)) {
+                        // the absolute path led to another file system: do
+                        // not keep that file, destroy would unlink it
+                        file_close(dev->sd_cow->dfilp);
+                        dattobd_mutable_file_unwrap(dev->sd_cow->dfilp);
+                        dev->sd_cow->dfilp = NULL;
+                }
                 goto error;
         }
 
@@ -670,6 +881,7 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
                                    const char *bdev_path, snap_device_array snap_devices)
 {
         int ret;
+        unsigned int minor;
 
         // open the base block device
         LOG_DEBUG("ENTER __tracer_setup_base_dev");
@@ -690,6 +902,15 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
         if (bdev_is_already_traced(dev->sd_base_dev->bdev, snap_devices)) {
                 ret = -EINVAL;
                 LOG_ERROR(ret, "block device is already being traced");
+                goto error;
+        }
+
+        // check block device does not hold another snapshot's cow file
+        if (bdev_holds_cow_file(dev->sd_base_dev->bdev, dev, snap_devices,
+                                &minor)) {
+                ret = -EINVAL;
+                LOG_ERROR(ret, "block device holds the cow file of snapshot "
+                               "device %u", minor);
                 goto error;
         }
 
@@ -822,6 +1043,12 @@ static void __tracer_destroy_cow_path(struct snap_device *dev)
                 kfree(dev->sd_cow_path);
                 dev->sd_cow_path = NULL;
         }
+
+        if (dev->sd_cow_abs_path) {
+                LOG_DEBUG("freeing absolute cow path");
+                kfree(dev->sd_cow_abs_path);
+                dev->sd_cow_abs_path = NULL;
+        }
 }
 
 /**
@@ -837,7 +1064,7 @@ static void __tracer_destroy_cow_path(struct snap_device *dev)
 static int __tracer_setup_cow_path(struct snap_device *dev,
                                    const struct dattobd_mutable_file *cow_dfile)
 {
-        int ret;
+        int ret, len;
 
         // get the pathname of the cow file (relative to the mountpoint)
         LOG_DEBUG("getting relative pathname of cow file");
@@ -845,6 +1072,16 @@ static int __tracer_setup_cow_path(struct snap_device *dev,
                                            &dev->sd_cow_path, NULL);
         if (ret)
                 goto error;
+
+        // a cow file on a separate cow device is found again by its absolute
+        // path, as no mount of the base device tells where it is
+        if (snap_cow_on_separate_dev(dev)) {
+                LOG_DEBUG("getting absolute pathname of cow file");
+                ret = file_get_absolute_pathname(cow_dfile,
+                                                 &dev->sd_cow_abs_path, &len);
+                if (ret)
+                        goto error;
+        }
 
         return 0;
 
@@ -868,6 +1105,7 @@ static void __tracer_copy_cow_path(const struct snap_device *src,
                                    struct snap_device *dest)
 {
         dest->sd_cow_path = src->sd_cow_path;
+        dest->sd_cow_abs_path = src->sd_cow_abs_path;
 }
 
 /**
@@ -1795,6 +2033,9 @@ error:
  * @minor: the device's minor number.
  * @bdev_path: The block device path, e.g., '/dev/loop0'.
  * @cow_path: The path to the COW backing file.
+ * @cow_dev_path: The block device holding the COW file, NULL if it is the
+ *                device being snapshot. The COW file path must then be
+ *                absolute.
  * @cache_size: Limits the size of the COW section cache (in bytes).
  * @is_snap: snapshot or incremental.
  * @snap_devices: the array of snap devices.
@@ -1805,8 +2046,13 @@ error:
  */
 int __tracer_setup_unverified(struct snap_device *dev, unsigned int minor,
                               const char *bdev_path, const char *cow_path,
+                              const char *cow_dev_path,
                               unsigned long cache_size, int is_snap, snap_device_array_mut snap_devices)
 {       
+        int ret = -ENOMEM;
+        unsigned int other;
+        struct bdev_wrapper *base_w = NULL;
+
         LOG_DEBUG("Enter __tracer_setup_unverified path %s", bdev_path);
 
         if (is_snap)
@@ -1826,15 +2072,56 @@ int __tracer_setup_unverified(struct snap_device *dev, unsigned int minor,
         if (!dev->sd_cow_path)
                 goto error;
 
+        // the block device may not exist yet, unless the cow file is on a
+        // separate cow device
+        base_w = dattobd_blkdev_by_path(bdev_path, FMODE_READ, NULL);
+        if (IS_ERR(base_w)) {
+                ret = PTR_ERR(base_w);
+                base_w = NULL;
+                if (cow_dev_path) {
+                        LOG_ERROR(ret, "error finding block device '%s'",
+                                  bdev_path);
+                        goto error;
+                }
+        }
+
+        // check block device does not hold another snapshot's cow file
+        if (base_w && bdev_holds_cow_file(base_w->bdev, dev, snap_devices,
+                                          &other)) {
+                ret = -EINVAL;
+                LOG_ERROR(ret, "block device holds the cow file of snapshot "
+                               "device %u", other);
+                goto error;
+        }
+
+        if (cow_dev_path) {
+                // no mount of the base device tells where the cow file is
+                if (cow_path[0] != '/') {
+                        ret = -EINVAL;
+                        LOG_ERROR(ret, "cow file '%s' on a separate cow device "
+                                       "must be given as an absolute path",
+                                  cow_path);
+                        goto error;
+                }
+
+                ret = __tracer_setup_cow_dev(dev, cow_dev_path, base_w->bdev,
+                                             0, snap_devices);
+                if (ret)
+                        goto error;
+        }
+
+        dattobd_blkdev_put(base_w);
+
         // add the tracer to the array of devices
         __tracer_setup_tracing_unverified(dev, minor, snap_devices);
 
         return 0;
 
 error:
-        LOG_ERROR(-ENOMEM, "error setting up unverified tracer");
+        LOG_ERROR(ret, "error setting up unverified tracer");
+        dattobd_blkdev_put(base_w);
         tracer_destroy(dev, snap_devices);
-        return -ENOMEM;
+        return ret;
 }
 
 /************************SETUP / DESTROY FUNCTIONS************************/
@@ -1853,6 +2140,7 @@ void tracer_destroy(struct snap_device *dev, snap_device_array_mut snap_devices)
         __tracer_destroy_snap(dev);
         __tracer_destroy_cow_path(dev);
         __tracer_destroy_cow_free(dev);
+        __tracer_destroy_cow_dev(dev);
         __tracer_destroy_base_dev(dev);
 }
 
@@ -1863,6 +2151,8 @@ void tracer_destroy(struct snap_device *dev, snap_device_array_mut snap_devices)
  * @minor: the device's minor number.
  * @bdev_path: The block device path, e.g., '/dev/loop0'.
  * @cow_path: The path to the COW backing file.
+ * @cow_dev_path: The block device holding the COW file, NULL if it is the
+ *                device being snapshot.
  * @fallocated_space: A value of zero defaults the size.
  * @cache_size: Limits the size of the COW section cache (in bytes).
  * @snap_devices: the array of snap devices.
@@ -1877,6 +2167,7 @@ void tracer_destroy(struct snap_device *dev, snap_device_array_mut snap_devices)
  */
 int tracer_setup_active_snap(struct snap_device *dev, unsigned int minor,
                              const char *bdev_path, const char *cow_path,
+                             const char *cow_dev_path,
                              unsigned long fallocated_space,
                              unsigned long cache_size, snap_device_array_mut snap_devices)
 {
@@ -1891,6 +2182,15 @@ int tracer_setup_active_snap(struct snap_device *dev, unsigned int minor,
         ret = __tracer_setup_base_dev(dev, bdev_path, snap_devices);
         if (ret)
                 goto error;
+
+        // setup the separate cow device
+        if (cow_dev_path) {
+                ret = __tracer_setup_cow_dev(dev, cow_dev_path,
+                                             dev->sd_base_dev->bdev, 1,
+                                             snap_devices);
+                if (ret)
+                        goto error;
+        }
 
         // setup the cow manager
         ret = __tracer_setup_cow_new(dev, dev->sd_base_dev->bdev, cow_path,
@@ -1967,6 +2267,7 @@ int tracer_active_snap_to_inc(struct snap_device *old_dev, snap_device_array_mut
         // copy / set fields we need
         __tracer_copy_base_dev(old_dev, dev);
         __tracer_copy_cow_path(old_dev, dev);
+        __tracer_copy_cow_dev(old_dev, dev);
 
         // copy cow manager to new device. Care must be taken to make sure it
         // isn't used by multiple threads at once.
@@ -2058,6 +2359,8 @@ error:
  *
  * @old_dev: The &struct snap_device tracing in incremental mode.
  * @cow_path: The path to the COW backing file.
+ * @cow_dev_path: The block device holding the new COW file, NULL if it is the
+ *                device being snapshot. The old COW file stays where it is.
  * @fallocated_space: A value of zero carries over the current setting.
  * @snap_devices: the array of snap devices.
  *
@@ -2066,6 +2369,7 @@ error:
  * * !0 - error
  */
 int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
+                              const char *cow_dev_path,
                               unsigned long fallocated_space, snap_device_array_mut snap_devices)
 {
         int ret;
@@ -2087,6 +2391,15 @@ int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
 
         // copy / set fields we need
         __tracer_copy_base_dev(old_dev, dev);
+
+        // setup the separate cow device for the new cow file
+        if (cow_dev_path) {
+                ret = __tracer_setup_cow_dev(dev, cow_dev_path,
+                                             dev->sd_base_dev->bdev, 1,
+                                             snap_devices);
+                if (ret)
+                        goto error;
+        }
 
         // setup the cow manager
         ret = __tracer_setup_cow_new(dev, dev->sd_base_dev->bdev, cow_path,
@@ -2125,6 +2438,7 @@ int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
         // destroy the unneeded fields of the old_dev and the old_dev itself
         __tracer_destroy_cow_path(old_dev);
         __tracer_destroy_cow_sync_and_free(old_dev);
+        __tracer_destroy_cow_dev(old_dev);
         kfree(old_dev);
 
         return 0;
@@ -2135,6 +2449,7 @@ error:
         __tracer_destroy_snap(dev);
         __tracer_destroy_cow_path(dev);
         __tracer_destroy_cow_free(dev);
+        __tracer_destroy_cow_dev(dev);
         kfree(dev);
 
         return ret;
@@ -2228,6 +2543,77 @@ error:
 }
 
 /**
+ * __tracer_unverified_cow_path() - Builds the path of the cow file of an
+ * unverified device that is being activated.
+ *
+ * @dev: The &struct snap_device object pointer.
+ * @user_mount_path: The mount point of the base device.
+ * @rel_path: The cow file path given at reload time.
+ * @cow_path: Output pathname. Use kfree() on the returned buffer.
+ *
+ * Return:
+ * * 0 - success
+ * * !0 - errno indicating the error
+ */
+static int __tracer_unverified_cow_path(const struct snap_device *dev,
+                                        const char __user *user_mount_path,
+                                        const char *rel_path, char **cow_path)
+{
+        // a separate cow device: reload took the absolute path of the file
+        if (snap_cow_on_separate_dev(dev)) {
+                *cow_path = kstrdup(rel_path, GFP_KERNEL);
+                return *cow_path ? 0 : -ENOMEM;
+        }
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,5,0)
+        return pathname_concat(user_mount_path, rel_path, cow_path);
+#else
+        return user_mount_pathname_concat(user_mount_path, rel_path, cow_path);
+#endif
+}
+
+/**
+ * __tracer_unverified_restore() - Puts a device whose activation failed back
+ * into the unverified state, keeping its separate cow device, if any.
+ *
+ * @dev: The &struct snap_device object pointer.
+ * @minor: the device's minor number.
+ * @bdev_path: The block device path given at reload time.
+ * @rel_path: The cow file path given at reload time.
+ * @cache_size: Limits the size of the COW section cache (in bytes).
+ * @is_snap: snapshot or incremental.
+ * @snap_devices: the array of snap devices.
+ */
+static void __tracer_unverified_restore(struct snap_device *dev,
+                                        unsigned int minor,
+                                        const char *bdev_path,
+                                        const char *rel_path,
+                                        unsigned long cache_size, int is_snap,
+                                        snap_device_array_mut snap_devices)
+{
+        int ret, cow_mode = dev->sd_cow_mode;
+        struct bdev_wrapper *cow_dev = dev->sd_cow_dev;
+        char *cow_dev_path = dev->sd_cow_dev_path;
+
+        // keep the cow device open across the teardown
+        dev->sd_cow_dev = NULL;
+        dev->sd_cow_dev_path = NULL;
+
+        tracer_destroy(dev, snap_devices);
+        ret = __tracer_setup_unverified(dev, minor, bdev_path, rel_path, NULL,
+                                        cache_size, is_snap, snap_devices);
+        if (ret) {
+                dattobd_blkdev_put(cow_dev);
+                kfree(cow_dev_path);
+                return;
+        }
+
+        dev->sd_cow_mode = cow_mode;
+        dev->sd_cow_dev = cow_dev;
+        dev->sd_cow_dev_path = cow_dev_path;
+}
+
+/**
  * __tracer_unverified_snap_to_active() - Initiates tracking from a device
  *                                        that was unverified and makes it
  *                                        active.
@@ -2262,11 +2648,8 @@ void __tracer_unverified_snap_to_active(struct snap_device *dev,
                 goto error;
 
         // generate the full pathname
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,5,0)
-        ret = pathname_concat(user_mount_path, rel_path, &cow_path);        
-#else
-        ret = user_mount_pathname_concat(user_mount_path, rel_path, &cow_path);
-#endif
+        ret = __tracer_unverified_cow_path(dev, user_mount_path, rel_path,
+                                           &cow_path);
         if (ret)
                 goto error;
 
@@ -2313,9 +2696,8 @@ void __tracer_unverified_snap_to_active(struct snap_device *dev,
 
 error:
         LOG_ERROR(ret, "error transitioning snapshot tracer to active state");
-        tracer_destroy(dev, snap_devices);
-        tracer_setup_unverified_snap(dev, minor, bdev_path, rel_path,
-                                     cache_size, snap_devices);
+        __tracer_unverified_restore(dev, minor, bdev_path, rel_path,
+                                    cache_size, 1, snap_devices);
         tracer_set_fail_state(dev, ret);
         kfree(bdev_path);
         kfree(rel_path);
@@ -2359,11 +2741,8 @@ void __tracer_unverified_inc_to_active(struct snap_device *dev,
                 goto error;
 
         // generate the full pathname
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,5,0)
-        ret = pathname_concat(user_mount_path, rel_path, &cow_path);        
-#else
-        ret = user_mount_pathname_concat(user_mount_path, rel_path, &cow_path);
-#endif
+        ret = __tracer_unverified_cow_path(dev, user_mount_path, rel_path,
+                                           &cow_path);
         if (ret)
                 goto error;
 
@@ -2405,9 +2784,8 @@ void __tracer_unverified_inc_to_active(struct snap_device *dev,
 
 error:
         LOG_ERROR(ret, "error transitioning incremental to active state");
-        tracer_destroy(dev, snap_devices);
-        tracer_setup_unverified_inc(dev, minor, bdev_path, rel_path,
-                                    cache_size, snap_devices);
+        __tracer_unverified_restore(dev, minor, bdev_path, rel_path,
+                                    cache_size, 0, snap_devices);
         tracer_set_fail_state(dev, ret);
         kfree(bdev_path);
         kfree(rel_path);
@@ -2433,11 +2811,17 @@ void __tracer_dormant_to_active(struct snap_device *dev,
 
         // generate the full pathname
 
+        if (snap_cow_on_separate_dev(dev)) {
+                // the cow file is not under the mount point of the base device
+                cow_path = kstrdup(dev->sd_cow_abs_path, GFP_KERNEL);
+                ret = cow_path ? 0 : -ENOMEM;
+        } else {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,5,0)
         ret = pathname_concat(user_mount_path, dev->sd_cow_path, &cow_path);        
 #else
         ret = user_mount_pathname_concat(user_mount_path, dev->sd_cow_path, &cow_path);
 #endif
+        }
         if (ret)
                 goto error;
 

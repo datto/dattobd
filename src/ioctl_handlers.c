@@ -26,14 +26,17 @@
 #define verify_minor_in_use_not_busy(minor, snap_devices) __verify_minor(minor, 1, snap_devices)
 #define verify_minor_in_use(minor, snap_devices) __verify_minor(minor, 2, snap_devices)
 
-#define ioctl_setup_snap(minor, bdev_path, cow_path, fallocated_space,         \
-                         cache_size)                                           \
-        __ioctl_setup(minor, bdev_path, cow_path, fallocated_space,            \
-                      cache_size, 1, 0)
-#define ioctl_reload_snap(minor, bdev_path, cow_path, cache_size)              \
-        __ioctl_setup(minor, bdev_path, cow_path, 0, cache_size, 1, 1)
-#define ioctl_reload_inc(minor, bdev_path, cow_path, cache_size)               \
-        __ioctl_setup(minor, bdev_path, cow_path, 0, cache_size, 0, 1)
+#define ioctl_setup_snap(minor, bdev_path, cow_path, cow_dev_path,             \
+                         fallocated_space, cache_size)                         \
+        __ioctl_setup(minor, bdev_path, cow_path, cow_dev_path,                \
+                      fallocated_space, cache_size, 1, 0)
+#define ioctl_reload_snap(minor, bdev_path, cow_path, cow_dev_path,            \
+                          cache_size)                                          \
+        __ioctl_setup(minor, bdev_path, cow_path, cow_dev_path, 0, cache_size, \
+                      1, 1)
+#define ioctl_reload_inc(minor, bdev_path, cow_path, cow_dev_path, cache_size) \
+        __ioctl_setup(minor, bdev_path, cow_path, cow_dev_path, 0, cache_size, \
+                      0, 1)
 
 struct mutex ioctl_mutex;
 
@@ -128,6 +131,8 @@ static int __verify_bdev_writable(const char *bdev_path, int *out)
  * @minor: An unallocated device minor number.
  * @bdev_path: The path to the block device.
  * @cow_path: The path to the cow file.
+ * @cow_dev_path: The block device holding the cow file, NULL if it is the
+ *                block device being snapshot.
  * @fallocated_space: The specific amount of space to use if non-zero,
  *                    default otherwise.
  * @cache_size: The specific amount of RAM to use for cache, default otherwise.
@@ -139,7 +144,8 @@ static int __verify_bdev_writable(const char *bdev_path, int *out)
  * * !0 - errno indicating the error.
  */
 static int __ioctl_setup(unsigned int minor, const char *bdev_path,
-                  const char *cow_path, unsigned long fallocated_space,
+                  const char *cow_path, const char *cow_dev_path,
+                  unsigned long fallocated_space,
                   unsigned long cache_size, int is_snap, int is_reload)
 {
         int ret, is_mounted;
@@ -149,6 +155,8 @@ static int __ioctl_setup(unsigned int minor, const char *bdev_path,
         LOG_DEBUG("received %s %s ioctl - %u : %s : %s",
                   (is_reload) ? "reload" : "setup", (is_snap) ? "snap" : "inc",
                   minor, bdev_path, cow_path);
+        if (cow_dev_path)
+                LOG_DEBUG("cow device: %s", cow_dev_path);
 
         // verify that the minor number is valid
         ret = verify_minor_available(minor, snap_devices);
@@ -183,16 +191,18 @@ static int __ioctl_setup(unsigned int minor, const char *bdev_path,
         if (is_snap) {
                 if (is_mounted)
                         ret = tracer_setup_active_snap(dev, minor, bdev_path,
-                                                       cow_path,
+                                                       cow_path, cow_dev_path,
                                                        fallocated_space,
                                                        cache_size, snap_devices);
                 else
-                        ret = tracer_setup_unverified_snap(
-                                dev, minor, bdev_path, cow_path, cache_size, snap_devices);
+                        ret = __tracer_setup_unverified(
+                                dev, minor, bdev_path, cow_path, cow_dev_path,
+                                cache_size, 1, snap_devices);
         } else {
                 if (!is_mounted)
-                        ret = tracer_setup_unverified_inc(dev, minor, bdev_path,
-                                                          cow_path, cache_size, snap_devices);
+                        ret = __tracer_setup_unverified(
+                                dev, minor, bdev_path, cow_path, cow_dev_path,
+                                cache_size, 0, snap_devices);
                 else {
                         ret = -EINVAL;
                         LOG_ERROR(ret,
@@ -309,6 +319,8 @@ error:
  *
  * @minor: An allocated device minor number.
  * @cow_path: The path to the cow file.
+ * @cow_dev_path: The block device holding the cow file, NULL if it is the
+ *                block device being snapshot.
  * @fallocated_space: The specific amount of space to use if non-zero,
  *                    default otherwise.
  *
@@ -320,6 +332,7 @@ error:
  * * !0 - errno indicating the error.
  */
 static int ioctl_transition_snap(unsigned int minor, const char *cow_path,
+                          const char *cow_dev_path,
                           unsigned long fallocated_space)
 {
         int ret;
@@ -327,6 +340,8 @@ static int ioctl_transition_snap(unsigned int minor, const char *cow_path,
         snap_device_array_mut snap_devices = get_snap_device_array_mut();
 
         LOG_DEBUG("received transition snap ioctl - %u : %s", minor, cow_path);
+        if (cow_dev_path)
+                LOG_DEBUG("cow device: %s", cow_dev_path);
 
         // verify that the minor number is valid
         ret = verify_minor_in_use_not_busy(minor, snap_devices);
@@ -351,7 +366,8 @@ static int ioctl_transition_snap(unsigned int minor, const char *cow_path,
                 goto error;
         }
 
-        ret = tracer_active_inc_to_snap(dev, cow_path, fallocated_space, snap_devices);
+        ret = tracer_active_inc_to_snap(dev, cow_path, cow_dev_path,
+                                        fallocated_space, snap_devices);
         if (ret)
                 goto error;
 
@@ -606,6 +622,7 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         int ret, idx;
         char *bdev_path = NULL;
         char *cow_path = NULL;
+        char *cow_dev_path = NULL;
         struct dattobd_info *info = NULL;
         unsigned int minor = 0;
         unsigned long fallocated_space = 0, cache_size = 0;
@@ -624,7 +641,7 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 if (ret)
                         break;
 
-                ret = ioctl_setup_snap(minor, bdev_path, cow_path,
+                ret = ioctl_setup_snap(minor, bdev_path, cow_path, NULL,
                                        fallocated_space, cache_size);
                 if (ret)
                         break;
@@ -638,7 +655,8 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 if (ret)
                         break;
 
-                ret = ioctl_reload_snap(minor, bdev_path, cow_path, cache_size);
+                ret = ioctl_reload_snap(minor, bdev_path, cow_path, NULL,
+                                        cache_size);
                 if (ret)
                         break;
 
@@ -651,7 +669,8 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 if (ret)
                         break;
 
-                ret = ioctl_reload_inc(minor, bdev_path, cow_path, cache_size);
+                ret = ioctl_reload_inc(minor, bdev_path, cow_path, NULL,
+                                       cache_size);
                 if (ret)
                         break;
 
@@ -692,7 +711,8 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 if (ret)
                         break;
 
-                ret = ioctl_transition_snap(minor, cow_path, fallocated_space);
+                ret = ioctl_transition_snap(minor, cow_path, NULL,
+                                            fallocated_space);
                 if (ret)
                         break;
 
@@ -792,6 +812,45 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 }
 
                 break;
+        case IOCTL_SETUP_SNAP_COW_DEV:
+                // get params from user space
+                ret = get_setup_cow_dev_params(
+                        (struct setup_cow_dev_params __user *)arg, &minor,
+                        &bdev_path, &cow_path, &cow_dev_path,
+                        &fallocated_space, &cache_size);
+                if (ret)
+                        break;
+
+                ret = ioctl_setup_snap(minor, bdev_path, cow_path, cow_dev_path,
+                                       fallocated_space, cache_size);
+                break;
+        case IOCTL_RELOAD_SNAP_COW_DEV:
+        case IOCTL_RELOAD_INC_COW_DEV:
+                // get params from user space
+                ret = get_reload_cow_dev_params(
+                        (struct reload_cow_dev_params __user *)arg, &minor,
+                        &bdev_path, &cow_path, &cow_dev_path, &cache_size);
+                if (ret)
+                        break;
+
+                if (cmd == IOCTL_RELOAD_SNAP_COW_DEV)
+                        ret = ioctl_reload_snap(minor, bdev_path, cow_path,
+                                                cow_dev_path, cache_size);
+                else
+                        ret = ioctl_reload_inc(minor, bdev_path, cow_path,
+                                               cow_dev_path, cache_size);
+                break;
+        case IOCTL_TRANSITION_SNAP_COW_DEV:
+                // get params from user space
+                ret = get_transition_snap_cow_dev_params(
+                        (struct transition_snap_cow_dev_params __user *)arg,
+                        &minor, &cow_path, &cow_dev_path, &fallocated_space);
+                if (ret)
+                        break;
+
+                ret = ioctl_transition_snap(minor, cow_path, cow_dev_path,
+                                            fallocated_space);
+                break;
         default:
                 ret = -EINVAL;
                 LOG_ERROR(ret, "invalid ioctl called");
@@ -805,6 +864,7 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 kfree(bdev_path);
         if (cow_path)
                 kfree(cow_path);
+        kfree(cow_dev_path);
         if (info)
                 kfree(info);
 
