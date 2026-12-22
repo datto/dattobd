@@ -302,9 +302,18 @@ error:
 int inc_handle_sset(const struct snap_device *dev, struct sector_set *sset)
 {
         int ret;
-        sector_t start_block = SECTOR_TO_BLOCK(sset->sect);
-        sector_t end_block = NUM_SEGMENTS(sset->sect + sset->len,
-                                          COW_BLOCK_LOG_SIZE - SECTOR_SHIFT);
+        sector_t end_sect;
+        sector_t start_block, end_block;
+
+        if (sset->sect >= dev->sd_size)
+                return 0;
+
+        end_sect = sset->sect + sset->len;
+        if (end_sect > dev->sd_size)
+                end_sect = dev->sd_size;
+
+        start_block = SECTOR_TO_BLOCK(sset->sect);
+        end_block = NUM_SEGMENTS(end_sect, COW_BLOCK_LOG_SIZE - SECTOR_SHIFT);
 
         for (; start_block < end_block; start_block++) {
                 ret = cow_write_filler_mapping(dev->sd_cow, start_block);
