@@ -94,25 +94,29 @@
 
 -f fallocate
      Specify the maximum size of the COW file on disk.
+
+-d cow-device
+     Optional. Specify the block device that holds the COW file. Defaults to the block
+     device being snapshot. See "COW FILE ON ANOTHER BLOCK DEVICE" below.
 </code></pre>
 
 <h2 id="SUB-COMMANDS">SUB-COMMANDS</h2>
 
 <h3 id="setup-snapshot">setup-snapshot</h3>
 
-<p><code>dbdctl setup-snapshot [-c &lt;cache size>] [-f &lt;fallocate>] &lt;block device> &lt;cow file path> &lt;minor></code></p>
+<p><code>dbdctl setup-snapshot [-c &lt;cache size>] [-f &lt;fallocate>] [-d &lt;cow device>] &lt;block device> &lt;cow file path> &lt;minor></code></p>
 
-<p>Sets up a snapshot of <code>&lt;block device></code>, saving all COW data to <code>&lt;cow file path></code>. The snapshot device will be <code>/dev/datto&lt;minor></code>. The minor number will be used as a reference number for all other <code>dbdctl</code> commands. <code>&lt;cow file path></code> must be a path on the <code>&lt;block device></code>.</p>
+<p>Sets up a snapshot of <code>&lt;block device></code>, saving all COW data to <code>&lt;cow file path></code>. The snapshot device will be <code>/dev/datto&lt;minor></code>. The minor number will be used as a reference number for all other <code>dbdctl</code> commands. <code>&lt;cow file path></code> must be a path on the <code>&lt;block device></code>, or on <code>&lt;cow device></code> if <code>-d</code> is given.</p>
 
 <h3 id="reload-snapshot">reload-snapshot</h3>
 
-<p><code>dbdctl reload-snapshot [-c &lt;cache size>] &lt;block device> &lt;cow file> &lt;minor></code></p>
+<p><code>dbdctl reload-snapshot [-c &lt;cache size>] [-d &lt;cow device>] &lt;block device> &lt;cow file> &lt;minor></code></p>
 
-<p>Reloads a snapshot. This command is meant to be run before the block device is mounted, after a reboot or after the driver is unloaded. It notifies the kernel driver to expect the block device specified to come back online. This command requires that the snapshot was cleanly unmounted in snapshot mode beforehand. If this is not the case, the snapshot will be put into the failure state once it attempts to come online. The minor number will be used as a reference number for all other <code>dbdctl</code> commands.</p>
+<p>Reloads a snapshot. This command is meant to be run before the block device is mounted, after a reboot or after the driver is unloaded. It notifies the kernel driver to expect the block device specified to come back online. This command requires that the snapshot was cleanly unmounted in snapshot mode beforehand. If this is not the case, the snapshot will be put into the failure state once it attempts to come online. The minor number will be used as a reference number for all other <code>dbdctl</code> commands. If the COW file is on another block device, give that device with <code>-d</code> and <code>&lt;cow file></code> as an absolute path.</p>
 
 <h3 id="reload-incremental">reload-incremental</h3>
 
-<p><code>dbdctl reload-incremental [-c &lt;cache size>] &lt;block device> &lt;cow file> &lt;minor></code></p>
+<p><code>dbdctl reload-incremental [-c &lt;cache size>] [-d &lt;cow device>] &lt;block device> &lt;cow file> &lt;minor></code></p>
 
 <p>Reloads a block device that was in incremental mode. See <code>reload-snapshot</code> for restrictions.</p>
 
@@ -124,9 +128,9 @@
 
 <h3 id="transition-to-snapshot">transition-to-snapshot</h3>
 
-<p><code>dbdctl transition-to-snapshot [-f &lt;fallocate>] &lt;cow file> &lt;minor></code></p>
+<p><code>dbdctl transition-to-snapshot [-f &lt;fallocate>] [-d &lt;cow device>] &lt;cow file> &lt;minor></code></p>
 
-<p>Transitions a block device in incremental mode to snapshot mode. This call ensures no writes are missed between tearing down the incremental and setting up the new snapshot. The new snapshot data will be recorded in <code>&lt;cow file></code>. The old cow file will still exist after this and can be used to efficiently copy only changed blocks using a tool succh as <code>update-img</code>.</p>
+<p>Transitions a block device in incremental mode to snapshot mode. This call ensures no writes are missed between tearing down the incremental and setting up the new snapshot. The new snapshot data will be recorded in <code>&lt;cow file></code>. The old cow file will still exist after this and can be used to efficiently copy only changed blocks using a tool succh as <code>update-img</code>. Without <code>-d</code> the new COW file is on the block device being snapshot, also when the incremental kept its COW file on another device; with <code>-d</code> it is on <code>&lt;cow device></code>.</p>
 
 <h3 id="destroy">destroy</h3>
 
@@ -151,6 +155,19 @@
 <p><code>dbdctl reconfigure-auto-expand [-r &lt;reserved space&gt;] &lt;step size&gt; &lt;minor&gt;</code></p>
 
 <p>Enable auto-expand of cow file in snapshot mode by &lt;step size&gt; (given in megabytes). Auto-expand works in that way that at least &lt;reserved space&gt; (given in megabytes) is left available after each step for regular users of filesystem.</p>
+
+<h3 id="COW-FILE-ON-ANOTHER-BLOCK-DEVICE">COW FILE ON ANOTHER BLOCK DEVICE</h3>
+
+<p>By default the COW file is on the block device being snapshot, and nothing changes for commands that do not use <code>-d</code>. With <code>-d &lt;cow device></code>, <code>setup-snapshot</code>, <code>reload-snapshot</code>, <code>reload-incremental</code> and <code>transition-to-snapshot</code> keep the COW file on another block device instead, for example when the device being snapshot is nearly full. The rules:</p>
+
+<ul>
+<li><code>&lt;cow device></code> must be mounted read-write for <code>setup-snapshot</code> and <code>transition-to-snapshot</code>, and the COW file must be on it. Give the COW file as an absolute path; for the reload commands this is required.</li>
+<li><code>&lt;cow device></code> must not be the block device being snapshot (or a partition of it, or the disk it is a partition of), and must not itself be snapshot by any minor. Several minors may keep their COW files on the same <code>&lt;cow device></code>.</li>
+<li>The snapshot or incremental is active only while both devices are mounted read-write. Unmounting or remounting read-only the device being snapshot makes it dormant, as usual; it becomes active again when both are mounted read-write again, in either order.</li>
+<li>While it is active, the COW device cannot be unmounted or remounted read-only: the COW file stays open and the kernel returns EBUSY. The device being snapshot is still mounted read-write, and its writes would go untracked without the COW device. Unmount the device being snapshot first.</li>
+<li>After a reload, mount the COW device before mounting the device being snapshot read-write. If the device being snapshot is mounted read-write first, writes to it could not be tracked, and the reloaded minor is put into the failure state. Mounting it read-only first is fine.</li>
+<li><code>/proc/datto-info</code> shows <code>cow_device</code> and <code>cow_file_absolute</code> for such minors.</li>
+</ul>
 
 <h3 id="EXAMPLES">EXAMPLES</h3>
 
@@ -181,6 +198,14 @@
 <p><code># dbdctl reload-incremental /dev/sda5 /var/backup/datto1 4</code></p>
 
 <p>This will act the same as <code>reload-snapshot</code>, but for a device that was left in incremental mode.</p>
+
+<p><code># dbdctl setup-snapshot -d /dev/sdb1 /dev/sda1 /mnt/backup/datto 4</code></p>
+
+<p>Sets up a snapshot of <code>/dev/sda1</code> with its COW file on <code>/dev/sdb1</code>, which is mounted at <code>/mnt/backup</code>.</p>
+
+<p><code># dbdctl reload-incremental -d /dev/sdb1 /dev/sda1 /mnt/backup/datto 4</code></p>
+
+<p>After a reboot, reloads that minor as an incremental. <code>/dev/sdb1</code> must be mounted at <code>/mnt/backup</code> again before <code>/dev/sda1</code> is mounted read-write.</p>
 
 <h2 id="Bugs">Bugs</h2>
 

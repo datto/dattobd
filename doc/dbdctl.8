@@ -27,25 +27,29 @@ This manual page describes \fBdbdctl\fR briefly\. More detail is available in th
 
 \-f fallocate
      Specify the maximum size of the COW file on disk\.
+
+\-d cow\-device
+     Optional\. Specify the block device that holds the COW file\. Defaults to the block
+     device being snapshot\. See "COW FILE ON ANOTHER BLOCK DEVICE" below\.
 .
 .fi
 .
 .SH "SUB\-COMMANDS"
 .
 .SS "setup\-snapshot"
-\fBdbdctl setup\-snapshot [\-c <cache size>] [\-f <fallocate>] <block device> <cow file path> <minor>\fR
+\fBdbdctl setup\-snapshot [\-c <cache size>] [\-f <fallocate>] [\-d <cow device>] <block device> <cow file path> <minor>\fR
 .
 .P
-Sets up a snapshot of \fB<block device>\fR, saving all COW data to \fB<cow file path>\fR\. The snapshot device will be \fB/dev/datto<minor>\fR\. The minor number will be used as a reference number for all other \fBdbdctl\fR commands\. \fB<cow file path>\fR must be a path on the \fB<block device>\fR\.
+Sets up a snapshot of \fB<block device>\fR, saving all COW data to \fB<cow file path>\fR\. The snapshot device will be \fB/dev/datto<minor>\fR\. The minor number will be used as a reference number for all other \fBdbdctl\fR commands\. \fB<cow file path>\fR must be a path on the \fB<block device>\fR, or on \fB<cow device>\fR if \fB\-d\fR is given\.
 .
 .SS "reload\-snapshot"
-\fBdbdctl reload\-snapshot [\-c <cache size>] <block device> <cow file> <minor>\fR
+\fBdbdctl reload\-snapshot [\-c <cache size>] [\-d <cow device>] <block device> <cow file> <minor>\fR
 .
 .P
-Reloads a snapshot\. This command is meant to be run before the block device is mounted, after a reboot or after the driver is unloaded\. It notifies the kernel driver to expect the block device specified to come back online\. This command requires that the snapshot was cleanly unmounted in snapshot mode beforehand\. If this is not the case, the snapshot will be put into the failure state once it attempts to come online\. The minor number will be used as a reference number for all other \fBdbdctl\fR commands\.
+Reloads a snapshot\. This command is meant to be run before the block device is mounted, after a reboot or after the driver is unloaded\. It notifies the kernel driver to expect the block device specified to come back online\. This command requires that the snapshot was cleanly unmounted in snapshot mode beforehand\. If this is not the case, the snapshot will be put into the failure state once it attempts to come online\. The minor number will be used as a reference number for all other \fBdbdctl\fR commands\. If the COW file is on another block device, give that device with \fB\-d\fR and \fB<cow file>\fR as an absolute path\.
 .
 .SS "reload\-incremental"
-\fBdbdctl reload\-incremental [\-c <cache size>] <block device> <cow file> <minor>\fR
+\fBdbdctl reload\-incremental [\-c <cache size>] [\-d <cow device>] <block device> <cow file> <minor>\fR
 .
 .P
 Reloads a block device that was in incremental mode\. See \fBreload\-snapshot\fR for restrictions\.
@@ -57,10 +61,10 @@ Reloads a block device that was in incremental mode\. See \fBreload\-snapshot\fR
 Transitions a snapshot COW file to incremental mode, which only tracks which blocks have changed since a snapshot started\. This will remove the associated snapshot device\.
 .
 .SS "transition\-to\-snapshot"
-\fBdbdctl transition\-to\-snapshot [\-f <fallocate>] <cow file> <minor>\fR
+\fBdbdctl transition\-to\-snapshot [\-f <fallocate>] [\-d <cow device>] <cow file> <minor>\fR
 .
 .P
-Transitions a block device in incremental mode to snapshot mode\. This call ensures no writes are missed between tearing down the incremental and setting up the new snapshot\. The new snapshot data will be recorded in \fB<cow file>\fR\. The old cow file will still exist after this and can be used to efficiently copy only changed blocks using a tool succh as \fBupdate\-img\fR\.
+Transitions a block device in incremental mode to snapshot mode\. This call ensures no writes are missed between tearing down the incremental and setting up the new snapshot\. The new snapshot data will be recorded in \fB<cow file>\fR\. The old cow file will still exist after this and can be used to efficiently copy only changed blocks using a tool succh as \fBupdate\-img\fR\. Without \fB\-d\fR the new COW file is on the block device being snapshot, also when the incremental kept its COW file on another device; with \fB\-d\fR it is on \fB<cow device>\fR\.
 .
 .SS "destroy"
 \fBdbdctl destroy <minor>\fR
@@ -85,6 +89,29 @@ Expands cow file in snapshot mode by size (given in megabytes)\.
 .
 .P
 Enable auto-expand of cow file in snapshot mode by <step size> (given in megabytes). Auto-expand works in that way that at least <reserved space> (given in megabytes) is left available after each step for regular users of filesystem\.
+.
+.SS "COW FILE ON ANOTHER BLOCK DEVICE"
+By default the COW file is on the block device being snapshot, and nothing changes for commands that do not use \fB\-d\fR\. With \fB\-d <cow device>\fR, \fBsetup\-snapshot\fR, \fBreload\-snapshot\fR, \fBreload\-incremental\fR and \fBtransition\-to\-snapshot\fR keep the COW file on another block device instead, for example when the device being snapshot is nearly full\. The rules:
+.
+.IP "\(bu" 4
+\fB<cow device>\fR must be mounted read\-write for \fBsetup\-snapshot\fR and \fBtransition\-to\-snapshot\fR, and the COW file must be on it\. Give the COW file as an absolute path; for the reload commands this is required\.
+.
+.IP "\(bu" 4
+\fB<cow device>\fR must not be the block device being snapshot (or a partition of it, or the disk it is a partition of), and must not itself be snapshot by any minor\. Several minors may keep their COW files on the same \fB<cow device>\fR\.
+.
+.IP "\(bu" 4
+The snapshot or incremental is active only while both devices are mounted read\-write\. Unmounting or remounting read\-only the device being snapshot makes it dormant, as usual; it becomes active again when both are mounted read\-write again, in either order\.
+.
+.IP "\(bu" 4
+While it is active, the COW device cannot be unmounted or remounted read\-only: the COW file stays open and the kernel returns EBUSY\. The device being snapshot is still mounted read\-write, and its writes would go untracked without the COW device\. Unmount the device being snapshot first\.
+.
+.IP "\(bu" 4
+After a reload, mount the COW device before mounting the device being snapshot read\-write\. If the device being snapshot is mounted read\-write first, writes to it could not be tracked, and the reloaded minor is put into the failure state\. Mounting it read\-only first is fine\.
+.
+.IP "\(bu" 4
+\fB/proc/datto\-info\fR shows \fBcow_device\fR and \fBcow_file_absolute\fR for such minors\.
+.
+.IP "" 0
 .
 .SS "EXAMPLES"
 \fB# dbdctl setup\-snapshot /dev/sda1 /var/backup/datto 4\fR
@@ -127,6 +154,18 @@ After a reboot, this command may be performed in the early stages of boot, befor
 .
 .P
 This will act the same as \fBreload\-snapshot\fR, but for a device that was left in incremental mode\.
+.
+.P
+\fB# dbdctl setup\-snapshot \-d /dev/sdb1 /dev/sda1 /mnt/backup/datto 4\fR
+.
+.P
+Sets up a snapshot of \fB/dev/sda1\fR with its COW file on \fB/dev/sdb1\fR, which is mounted at \fB/mnt/backup\fR\.
+.
+.P
+\fB# dbdctl reload\-incremental \-d /dev/sdb1 /dev/sda1 /mnt/backup/datto 4\fR
+.
+.P
+After a reboot, reloads that minor as an incremental\. \fB/dev/sdb1\fR must be mounted at \fB/mnt/backup\fR again before \fB/dev/sda1\fR is mounted read\-write\.
 .
 .SH "Bugs"
 .
