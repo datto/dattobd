@@ -80,7 +80,7 @@ struct cow_header {
         uint32_t flags; // COW file flags
         uint64_t fpos; // current file offset
         uint64_t fsize; // file size
-        uint64_t seqid; // seqential id of snapshot (starts at 1)
+        uint64_t seqid; // sequential id of snapshot (starts at 1)
         uint8_t uuid[COW_UUID_SIZE]; // uuid for this series of snapshots
         uint64_t version; // version of cow file format
         uint64_t nr_changed_blocks; // number of changed blocks since last

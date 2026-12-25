@@ -65,7 +65,7 @@ static int verify_files(FILE *cow, unsigned minor){
 	if(!info){
 		ret = ENOMEM;
 		errno = 0;
-		fprintf(stderr, "error allocating mmeory for dattobd info\n");
+		fprintf(stderr, "error allocating memory for dattobd info\n");
 		goto error;
 	}
 

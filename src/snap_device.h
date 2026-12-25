@@ -78,7 +78,7 @@ struct snap_device {
 #endif
         atomic64_t sd_submitted_cnt; // count of read clones submitted to
                                      // underlying driver
-        atomic64_t sd_received_cnt; // count of read clones submitted to
+        atomic64_t sd_received_cnt; // count of read clones received from
                                     // underlying driver
 #ifdef USE_BDOPS_SUBMIT_BIO
         struct block_device_operations *bd_ops;

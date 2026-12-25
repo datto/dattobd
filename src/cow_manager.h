@@ -59,7 +59,7 @@ struct cow_manager {
         uint64_t version; // version of cow file format
         uint64_t nr_changed_blocks; // number of changed blocks since last
                                     // snapshot
-        uint8_t uuid[COW_UUID_SIZE]; // uuid for this series of snaphots
+        uint8_t uuid[COW_UUID_SIZE]; // uuid for this series of snapshots
         unsigned int log_sect_pages; // log2 of the number of pages needed to
                                      // store a section
         unsigned long sect_size; // size of a section in number of elements it
