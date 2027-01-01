@@ -22,7 +22,9 @@ clean:
 	$(RM) -r $(FEATURE_TEST_BUILD_DIR)
 
 install: default
-	$(MAKE) -C $(KDIR) M=$(PWD) modules_install
+	$(MAKE) -C $(KDIR) M=$(PWD) modules_install INSTALL_MOD_DIR=$(INSTALL_MOD_DIR)
+	depmod -a $(if $(INSTALL_MOD_PATH),-b $(INSTALL_MOD_PATH)) $(KERNELVERSION)
 
 uninstall:
 	$(RM) /lib/modules/$(KERNELVERSION)/$(INSTALL_MOD_DIR)/dattobd.ko
+	depmod -a $(KERNELVERSION)
