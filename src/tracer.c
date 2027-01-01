@@ -1413,6 +1413,16 @@ static MRF_RETURN_TYPE tracing_fn(struct request_queue *q, struct bio *bio)
                 // Hence, no need to send same data to COW manager again.
                 if (current != dev->sd_mrf_thread)
                 {
+                        // Reject discards in snapshot mode: unchanged blocks are read
+                        // from the base device, and a discard would change them without
+                        // COW. Return -EOPNOTSUPP since the discard cannot be honored.
+                        if (bio_is_discard(bio) &&
+                            test_bit(SNAPSHOT, &dev->sd_state) &&
+                            !tracer_read_fail_state(dev) &&
+                            tracer_sector_matches_bio(dev, bio)) {
+                                dattobd_bio_endio(bio, -EOPNOTSUPP);
+                                goto out;
+                        }
                         if (tracer_should_trace_bio(dev, bio))
                         {
                                 if (test_bit(SNAPSHOT, &dev->sd_state))
