@@ -20,6 +20,7 @@ static:
 	ar rcs libdattobd.a libdattobd.o
 
 install: shared
+	mkdir -p $(LIBDIR)
 	install $(LIBNAME).$(SOVER) $(LIBDIR)
 	install $(LIBNAME) $(LIBDIR)
 	ldconfig
