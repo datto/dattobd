@@ -61,6 +61,15 @@ struct snap_device {
         struct cow_manager *sd_cow; // cow manager
         char *sd_cow_path; // cow file path
         struct inode *sd_cow_inode; // cow file inode
+        struct inode *sd_next_cow_inode; // set on an incremental device while
+                                         // transition-to-snapshot creates the
+                                         // next COW file; pages of this inode
+                                         // are not tracked, like pages of
+                                         // sd_cow_inode.
+        struct snap_device *sd_transition_src; // on a device being built by
+                                               // transition-to-snapshot, the
+                                               // incremental device it
+                                               // replaces; NULL otherwise.
         BIO_REQUEST_CALLBACK_FN *sd_orig_request_fn; // block device's original make_request_fn or submit_bio function ptr.
         struct task_struct *sd_cow_thread; // thread for handling file read/writes
         struct bio_queue sd_cow_bios; // list of outstanding cow bios
