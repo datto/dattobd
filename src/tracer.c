@@ -271,6 +271,9 @@ static int inc_trace_bio(struct snap_device *dev, struct bio *bio)
         sector_t start_sect = 0, end_sect = bio_sector(bio);
         bio_iter_t iter;
         bio_iter_bvec_t bvec;
+        struct inode *cow_inode;
+        struct inode *next_cow_inode;
+        struct inode *page_inode;
 
 #ifdef HAVE_ENUM_REQ_OPF
         //#if LINUX_VERSION_CODE >= KERNEL_VERSION(4,10,0)
@@ -280,9 +283,13 @@ static int inc_trace_bio(struct snap_device *dev, struct bio *bio)
                 goto out;
         }
 #endif
+        cow_inode = dev->sd_cow_inode;
+        next_cow_inode = ACCESS_ONCE(dev->sd_next_cow_inode);
+
         bio_for_each_segment (bvec, bio, iter) {
-                if (page_get_inode(bio_iter_page(bio, iter)) !=
-                    dev->sd_cow_inode) {
+                page_inode = page_get_inode(bio_iter_page(bio, iter));
+                if ((page_inode != cow_inode) &&
+                    (!next_cow_inode || (page_inode != next_cow_inode))) {
                         if (!is_initialized) {
                                 is_initialized = 1;
                                 start_sect = end_sect;
@@ -2088,6 +2095,9 @@ int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
         // copy / set fields we need
         __tracer_copy_base_dev(old_dev, dev);
 
+        // remember the incremental device while creating the next COW file
+        dev->sd_transition_src = old_dev;
+
         // setup the cow manager
         ret = __tracer_setup_cow_new(dev, dev->sd_base_dev->bdev, cow_path,
                                      dev->sd_size, fallocated_space,
@@ -2126,11 +2136,13 @@ int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
         __tracer_destroy_cow_path(old_dev);
         __tracer_destroy_cow_sync_and_free(old_dev);
         kfree(old_dev);
+        dev->sd_transition_src = NULL;
 
         return 0;
 
 error:
         LOG_ERROR(ret, "error transitioning tracer to snapshot mode");
+        ACCESS_ONCE(old_dev->sd_next_cow_inode) = NULL;
         __tracer_destroy_cow_thread(dev);
         __tracer_destroy_snap(dev);
         __tracer_destroy_cow_path(dev);

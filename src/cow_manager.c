@@ -5,6 +5,7 @@
  */
 
 #include "cow_manager.h"
+#include "hints.h"
 #include "filesystem.h"
 #include "logging.h"
 #include "tracer.h"
@@ -709,6 +710,10 @@ int cow_init(struct snap_device *dev, const char *path, uint64_t elements, unsig
         if (ret)
                 goto error;
 
+        if (dev->sd_transition_src)
+                ACCESS_ONCE(dev->sd_transition_src->sd_next_cow_inode) =
+                        cm->dfilp->inode;
+
         cm->version = COW_VERSION_CHANGED_BLOCKS;
         cm->nr_changed_blocks = 0;
         cm->flags = 0;
@@ -766,6 +771,8 @@ int cow_init(struct snap_device *dev, const char *path, uint64_t elements, unsig
 
 error:
         LOG_ERROR(ret, "error during cow manager initialization");
+        if (dev->sd_transition_src)
+                ACCESS_ONCE(dev->sd_transition_src->sd_next_cow_inode) = NULL;
         if (cm->dfilp){
                 file_unlink(cm->dfilp);
                 __close_and_destroy_dattobd_mutable_file(cm->dfilp);
